@@ -333,6 +333,8 @@
   const md = (text, m) => { setCtx(m); return MD.render(text); };
   const TWE = { base: 'https://cdn.jsdelivr.net/gh/jdecked/twemoji@15.1.0/assets/', folder: 'svg', ext: '.svg', className: 'emoji', attributes: () => ({ draggable: 'false', loading: 'lazy' }) };
   const twe = () => {}; // emoji render natively in Apple Color Emoji
+  // a rebuild that produces the same markup is skipped: no new nodes, no image re-decode, no relayout
+  const setHTML = (el, html) => { if (el._h === html) return false; el._h = html; el.innerHTML = html; return true; };
   const emojiImg = (e) => e.id ? `<img class="emoji" src="${px(`https://cdn.discordapp.com/emojis/${e.id}.${e.animated ? 'gif' : 'webp'}?size=48`, 22)}" alt=":${esc(e.name)}:">` : `<span class="ue">${esc(e.name)}</span>`;
   function toast(text, bad) {
     const t = $('#toast'); t.textContent = text; t.className = bad ? 'bad' : ''; t.hidden = false;
@@ -380,7 +382,7 @@
       const init = g.name.split(/\s+/).map((w) => w[0]).join('').slice(0, 3);
       return `<button class="srv${g.id === S.gid ? ' on' : ''}${n && g.id !== S.gid ? ' unread' : ''}" data-g="${g.id}" title="${esc(g.name)}">${g.icon ? `<img src="${esc(px(g.icon, 40))}" alt="">` : esc(init)}${m ? `<span class="badge">${m}</span>` : ''}</button>`;
     }).join('');
-    $('#rail').innerHTML = html;
+    setHTML($('#rail'), html);
   }
   let hoverT;
   $('#rail').addEventListener('mouseover', (e) => {
@@ -413,11 +415,11 @@
     $('#app').classList.toggle('nomembers', !S.showMembers);
     const g = S.guilds.get(gid);
     renderChannels();
-    loadMembers(gid);
     setTimeout(() => prefetchGuild(gid), 400);
     const last = store.get('chan.' + gid);
     const first = sortedChannels(g).find((c) => !isVoice(c) && c.type !== CH.CAT);
     const pick = (last && g.channels.find((c) => c.id === last && c.type !== CH.CAT)) || first;
+    if (!S.members.has(gid) || !pick) loadMembers(gid); // cached: openChannel draws it once, for the right channel
     if (pick) openChannel(pick.id);
   }
   function renderSideHead() {
@@ -475,8 +477,7 @@
         }
       }
     }
-    $('#chans').innerHTML = html;
-    twe($('#chans'));
+    setHTML($('#chans'), html);
     paintSpeaking(); paintTypingRows(); paintTimers();
   }
   function renderDmList() {
@@ -491,8 +492,7 @@
       html += `<button class="ch dmrow${d.id === S.cid ? ' on' : ''}${u?.n ? ' unread' : ''}" data-c="${d.id}" data-dm="${d.user.id}">${avatarHTML(d.user, statusOf(d.user.id))}<span class="nm">${esc(nickOf(d.user) || d.user.name)}</span>${u?.n ? `<span class="badge">${u.n}</span>` : ''}</button>`;
     }
     if (!list.length) html = '<div class="empty">No conversations</div>';
-    $('#chans').innerHTML = html;
-    twe($('#chans'));
+    setHTML($('#chans'), html);
   }
   function statusOf(uid) { for (const ms of S.members.values()) { const m = ms.byId.get(uid); if (m) return m.status; } return 'offline'; }
 
@@ -803,7 +803,7 @@
     const ms0 = S.members.get(S.gid), g = S.guilds.get(S.gid);
     const vw = VIEWERS.get(S.cid);
     const ms = ms0 && vw ? { ...ms0, members: ms0.members.filter((m) => vw.has(m.id)) } : ms0;
-    if (!ms || !g) { $('#members').innerHTML = ''; return; }
+    if (!ms || !g) { setHTML($('#members'), ''); return; }
     const groups = new Map(ms.roles.map((r) => [r.id, { role: r, list: [] }]));
     const online = { role: { name: 'Online' }, list: [] }, offline = { role: { name: 'Offline' }, list: [] };
     for (const m of ms.members) {
@@ -820,7 +820,7 @@
     }
     const el = $('#members');
     const q0 = $('#msq')?.value || '';
-    el.innerHTML = html; twe(el);
+    if (!setHTML(el, html)) return;
     const q1 = $('#hsq')?.value || ''; if (q1) filterMembers(q1);
   }
   function filterMembers(q) {
@@ -846,6 +846,7 @@
   }
   function patchMember(m) {
     const el = $(`#members .mem[data-uid="${m.id}"]`); if (!el) return;
+    $('#members')._h = null; // the list no longer matches its last full render
     const t = document.createElement('div'); t.innerHTML = memberHTML(m, S.guilds.get(S.gid)); twe(t); el.replaceWith(t.firstElementChild);
   }
   $('#members').addEventListener('click', (e) => { const m = e.target.closest('.mem'); if (m) showProfile(m.dataset.uid, m, 'left'); });
@@ -1047,7 +1048,7 @@
     const unread = list.filter((c) => S.unread.has(c.id)), rest = list.filter((c) => !S.unread.has(c.id));
     for (const c of [...unread, ...rest].slice(0, 40)) prefetch(c.id);
   }
-  $('#chans').addEventListener('mouseover', (e) => { const r = e.target.closest('[data-c], [data-vc]'); if (r) prefetch(r.dataset.c || r.dataset.vc, true); }, { passive: true });
+  $('#chans').addEventListener('mouseover', (e) => { const r = e.target.closest('[data-c], [data-vc]'); if (r) { prefetch(r.dataset.c || r.dataset.vc, true); loadViewers(r.dataset.c || r.dataset.vc); } }, { passive: true });
   $('#rail').addEventListener('mouseover', (e) => { const b = e.target.closest('.srv[data-g]'); if (!b) return; const g = S.guilds.get(b.dataset.g); const last = store.get('chan.' + b.dataset.g); if (last) prefetch(last, true); else if (g) { const f = sortedChannels(g).find((c) => c.type !== CH.CAT && !isVoice(c)); if (f) prefetch(f.id, true); } }, { passive: true });
   // forum / media channels: a list of posts (each post is a thread), like Discord
   const ago = (ts) => { const m = Math.round((Date.now() - ts) / 6e4); return m < 1 ? 'now' : m < 60 ? `${m}m ago` : m < 1440 ? `${Math.round(m / 60)}h ago` : m < 43200 ? `${Math.round(m / 1440)}d ago` : new Date(ts).toLocaleDateString('en-GB'); };
@@ -1112,7 +1113,7 @@
     renderChannels(); renderRail(); renderHead(); renderTyping(); renderTitle();
     const c = chan(cid);
     renderCall();
-    renderMembers(); loadViewers(cid); // member list shows only people who can see this channel
+    if (S.gid === DMG || VIEWERS.get(cid) !== undefined) renderMembers(); else { loadViewers(cid); setTimeout(() => { if (S.cid === cid && VIEWERS.get(cid) === undefined) renderMembers(); }, 400); } // member list shows only people who can see this channel
     ta.disabled = c && !c.send;
     ta.placeholder = c && !c.send ? 'V1 cannot send messages here' : c?.type === CH.DM ? `Message @${c.name}` : `Message ${isVoice(c) ? '' : '#'}${c?.name ?? ''}`;
     S.lru = [cid, ...S.lru.filter((x) => x !== cid)];
@@ -1127,6 +1128,7 @@
     }
     if (S.cid !== cid) return;
     renderLog(); renderAhead(); if (!S.ahead.has(cid)) { scrollBottom(); markRead(cid); }
+    { const sc = $('#scroller'); lastTop = sc.scrollTop; if (sc.scrollHeight <= sc.clientHeight + 50) loadOlder(); } // too short to scroll: fill it
     if (S.cid === cid && ta.value === '' ) loadDraft(cid);
     if (!ta.disabled) ta.focus();
   }
@@ -1380,7 +1382,7 @@
       el.classList.add('done');
       const key = el.dataset.mc + '/' + el.dataset.mm;
       const p = linkCache.get(key) || api('GET', `/channels/${el.dataset.mc}/messages/${el.dataset.mm}`).then((r) => r.m).catch(() => null);
-      linkCache.set(key, p);
+      linkCache.set(key, p); if (linkCache.size > 300) linkCache.delete(linkCache.keys().next().value);
       p.then((lm) => { if (!lm) { el.remove(); return; } setCtx(lm); el.innerHTML = `<div class="embed"><div class="eauthor"><img src="${esc(lm.author.avatar)}" alt="">${esc(lm.author.name)}</div><div class="edesc markup">${md(lm.content || (lm.attachments.length ? 'attachment' : ''), lm)}</div><div class="efoot">#${esc(chan(lm.channelId)?.name ?? '')} • ${fmtWhen(lm.ts)}</div></div>`; twe(el); });
     }
   }
@@ -1400,13 +1402,7 @@
   new ResizeObserver(() => { const h = $('#dock').offsetHeight; const sc = $('#scroller'); const stick = nearBottom(); sc.style.paddingBottom = (h + 2) + 'px'; if (stick) scrollBottom(); }).observe($('#dock'));
   // a <video>/<audio> dropped from the page keeps its GStreamer pipeline (threads + decoded frames) until GC, often never: tear it down
   const killMedia = (el) => { try { el.pause(); el.removeAttribute('src'); for (const x of el.querySelectorAll('source')) x.remove(); el.load(); } catch { /* gone */ } };
-  new MutationObserver((recs) => {
-    for (const r of recs) for (const n of r.removedNodes) {
-      if (n.nodeType !== 1) continue;
-      const list = n.matches('video, audio') ? [n] : n.querySelectorAll('video, audio');
-      for (const el of list) if (!el.isConnected) killMedia(el); // moved elements (background audio) are connected again by now
-    }
-  }).observe(document.body, { childList: true, subtree: true });
+  const each = (n, sel, fn) => { if (n.matches(sel)) fn(n); for (const x of n.querySelectorAll(sel)) fn(x); };
   // animated images (GIFs) hold every decoded frame in WebKit: unload them when they're well off screen so memory stays flat
   const BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
   const animIO = new IntersectionObserver((ents) => {
@@ -1417,13 +1413,30 @@
     }
   }, { rootMargin: '300px 0px' });
   const ANIMSEL = 'img.gifimg, .gifm img, .gtile img, .gcat img, img.emoji[src*=".gif"]';
-  const watchAnim = (root) => { for (const im of root.querySelectorAll(ANIMSEL.split(', ').map((x) => x + ':not([data-aw])').join(', '))) { im.dataset.aw = 1; if (!animOn && im.src && !im.src.startsWith('data:')) { im.dataset.asrc = im.src; im.src = BLANK; } animIO.observe(im); } };
+  const ANIMNEW = ANIMSEL.split(', ').map((x) => x + ':not([data-aw])').join(', ');
+  const watchAnim = (root) => { each(root, ANIMNEW, (im) => { im.dataset.aw = 1; if (!animOn && im.src && !im.src.startsWith('data:')) { im.dataset.asrc = im.src; im.src = BLANK; } animIO.observe(im); }); };
   // like Discord: GIFs and animated emojis only play while V1 Client is focused (saves memory and CPU while gaming)
   let animOn = document.hasFocus();
   const stopAnim = () => { for (const im of document.querySelectorAll(ANIMSEL)) if (im.src && !im.src.startsWith('data:')) { const r = im.getBoundingClientRect(); if (r.width && r.height) { im.style.width = r.width + 'px'; im.style.height = r.height + 'px'; } im.dataset.asrc = im.src; im.src = BLANK; } };
   addEventListener('blur', () => { animOn = false; setTimeout(() => { if (!animOn) stopAnim(); }, 1500); });
   addEventListener('focus', () => { animOn = true; for (const im of document.querySelectorAll('img[data-asrc]')) { animIO.unobserve(im); animIO.observe(im); } });
-  new MutationObserver(() => watchAnim(document.body)).observe(document.body, { childList: true, subtree: true });
+  new MutationObserver((recs) => {
+    let fs = null;
+    for (const r of recs) {
+      for (const n of r.removedNodes) {
+        if (n.nodeType !== 1 || n.isConnected) continue; // moved elements (background audio) are connected again by now
+        each(n, 'video, audio', (el) => { killMedia(el); vio.unobserve(el); });
+        each(n, 'img[data-aw]', (im) => animIO.unobserve(im));
+      }
+      for (const n of r.addedNodes) {
+        if (n.nodeType !== 1 || !n.isConnected) continue;
+        if (n.tagName === 'IMG' || n.querySelector('img')) watchAnim(n);
+        const box = n.closest('.settings, .modal, .gtop') || (n.querySelector('.settings, .modal, .gtop') && n);
+        if (box) (fs ||= new Set()).add(box);
+      }
+    }
+    if (fs) for (const b of fs) fancySelects(b);
+  }).observe(document.body, { childList: true, subtree: true });
   let pinned = true;
   new ResizeObserver(() => { if (pinned) scrollBottom(); }).observe($('#log'));
   const nearBottom = () => { const s = $('#scroller'); return s.scrollHeight - s.scrollTop - s.clientHeight < 120; };
@@ -1539,7 +1552,8 @@
     S.loading = true;
     try {
       const r = await api('GET', `/channels/${cid}/messages?limit=100&before=${list[0].id}`);
-      if (S.cid !== cid || !r.messages.length) { S.more.set(cid, false); return; }
+      if (S.cid !== cid) return; // switched away mid-load: that channel still has history
+      if (!r.messages.length) { S.more.set(cid, false); return; }
       const oldFirst = list[0];
       list.unshift(...r.messages); S.more.set(cid, r.messages.length === 100);
       const before = sc.scrollHeight - sc.scrollTop;
@@ -1555,9 +1569,13 @@
     } catch (e) { toast(e.message, true); } finally { S.loading = false; }
     if (S.cid === cid && sc.scrollTop < 2500) loadOlder(); // still close to the top: keep going
   }
+  // older history loads only when you scroll up: opening a channel jumps to the bottom and must not pull 100 more messages in behind it
+  let lastTop = 0;
   $('#scroller').addEventListener('scroll', () => {
+    const sc = $('#scroller'), up = sc.scrollTop < lastTop; lastTop = sc.scrollTop;
     pinned = nearBottom();
-    loadOlder(); loadNewer();
+    if (up) loadOlder();
+    loadNewer();
   }, { passive: true });
 
   // audio players
@@ -1810,10 +1828,10 @@
     const t = S.typing.get(S.cid), now = Date.now();
     const list = t ? [...t.values()].filter((x) => x.until > now) : [];
     const el = $('#typing');
-    if (!list.length) { if (el.innerHTML) el.innerHTML = ''; return; }
+    if (!list.length) { setHTML(el, ''); return; }
     const n = (x) => `<b style="${x.color ? `color:${x.color}` : ''}">${esc(x.name)}</b>`; // TypingTweaks: role colours
     const who = list.length === 1 ? `${n(list[0])} is typing…` : list.length <= 3 ? `${list.map(n).join(', ').replace(/, ([^,]*)$/, ' and $1')} are typing…` : 'Several people are typing…';
-    el.innerHTML = `<span class="dots"><i></i><i></i><i></i></span><span>${who}</span>`;
+    setHTML(el, `<span class="dots"><i></i><i></i><i></i></span><span>${who}</span>`);
   }
   setInterval(() => {
     if (!S.typing.size) return;
@@ -2443,10 +2461,10 @@
     const on = !!S.voice || !!S.joining;
     $('#vbar').hidden = !on;
     $('#side').classList.toggle('invc', on);
-    $('#bmute').innerHTML = Voice.muted ? I.micOff : I.mic; $('#bmute').classList.toggle('off', Voice.muted);
-    $('#bdeaf').innerHTML = Voice.deaf ? I.headOff : I.head; $('#bdeaf').classList.toggle('off', Voice.deaf);
-    $('#bset').innerHTML = I.gear;
-    $('#vleave').innerHTML = I.leave;
+    setHTML($('#bmute'), Voice.muted ? I.micOff : I.mic); $('#bmute').classList.toggle('off', Voice.muted);
+    setHTML($('#bdeaf'), Voice.deaf ? I.headOff : I.head); $('#bdeaf').classList.toggle('off', Voice.deaf);
+    setHTML($('#bset'), I.gear);
+    setHTML($('#vleave'), I.leave);
     if (!on) return;
     const vcId = S.voice?.channelId || S.joining;
     const c = chan(vcId), g = guildOf(vcId);
@@ -2653,7 +2671,6 @@
       };
     }
   }
-  new MutationObserver(() => { for (const r of document.querySelectorAll('.settings, .modal, .gtop')) fancySelects(r); }).observe(document.body, { childList: true, subtree: true });
   function wire(k, box) {
     const q = (s) => box.querySelector(s);
     if (k === 'account') {
