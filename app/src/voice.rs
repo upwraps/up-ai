@@ -189,7 +189,7 @@ fn audio(sh: Arc<Shared>, tx: tmpsc::UnboundedSender<Message>, stop: Arc<AtomicB
 
     // ---- output: mix every speaker's buffer
     let osh = sh.clone();
-    let ocfg = cpal::StreamConfig { channels: 2, sample_rate: cpal::SampleRate(RATE), buffer_size: cpal::BufferSize::Fixed(480) };
+    let ocfg = cpal::StreamConfig { channels: 2, sample_rate: cpal::SampleRate(RATE), buffer_size: cpal::BufferSize::Fixed(1024) }; // 480 made PipeWire run 64-sample cycles: crackle on a busy CPU / Bluetooth
     let mix = move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
         data.fill(0.0);
         let (deaf, gains) = { let s = osh.settings.lock(); (s.deaf, s.gains.clone()) };
@@ -216,7 +216,7 @@ fn audio(sh: Arc<Shared>, tx: tmpsc::UnboundedSender<Message>, stop: Arc<AtomicB
     let picked = inputs.first().and_then(|d| d.name().ok());
     'devs: for input in inputs.drain(..) {
         let def_ch = input.default_input_config().map(|c| c.channels()).unwrap_or(2);
-        for (ch, buf) in [(1, cpal::BufferSize::Fixed(480)), (1, cpal::BufferSize::Default), (def_ch, cpal::BufferSize::Default)] {
+        for (ch, buf) in [(1, cpal::BufferSize::Fixed(1024)), (1, cpal::BufferSize::Default), (def_ch, cpal::BufferSize::Default)] {
             let m = mtx.clone();
             let cb = move |data: &[f32], _: &cpal::InputCallbackInfo| {
                 let mono: Vec<f32> = if ch == 1 { data.to_vec() } else { data.chunks(ch as usize).map(|c| c.iter().sum::<f32>() / ch as f32).collect() };
