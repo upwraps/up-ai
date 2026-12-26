@@ -4,3 +4,6 @@ key.js
 web/fonts/
 web/vendor/dicons.js
 web/sounds/
+target/
+target-prof/
+.claude/

@@ -7,6 +7,9 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { Readable } = require('node:stream');
 const { WebSocketServer } = require('ws');
+// optional: a module with add(id) that remembers which messages the owner typed through the client
+let ownerTyped = { add() {} };
+try { ownerTyped = require('./ownertyped.js'); } catch { /* not used */ }
 const { ChannelType, PermissionFlagsBits, Events, AttachmentBuilder, MessageFlags, ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, OverwriteType } = require('discord.js');
 const { joinVoiceChannel, getVoiceConnection, createAudioPlayer, createAudioResource, StreamType, AudioPlayerStatus,
   VoiceConnectionStatus, EndBehaviorType, NoSubscriberBehavior, entersState } = require('@discordjs/voice');
@@ -171,7 +174,7 @@ async function schedTick() {
   if (!due.length) return;
   SCHED.set(list.filter((x) => x.at > now));
   for (const x of due) {
-    try { const ch = await client.channels.fetch(x.channelId); const m = await ch.send({ content: x.content, allowedMentions: { parse: ['users', 'roles', 'everyone'] } }); broadcast({ t: 'scheduledSent', id: x.id, channelId: x.channelId, messageId: m.id }); }
+    try { const ch = await client.channels.fetch(x.channelId); const m = await ch.send({ content: x.content, allowedMentions: { parse: ['users', 'roles', 'everyone'] } }); ownerTyped.add(m.id); broadcast({ t: 'scheduledSent', id: x.id, channelId: x.channelId, messageId: m.id }); }
     catch (e) { broadcast({ t: 'alert', kind: 'error', text: `A scheduled message couldn't be sent: ${e.message}` }); }
   }
 }
@@ -561,7 +564,61 @@ function listen(conn) {
 }
 
 function voiceStatus() {
+  if (direct) return { guildId: direct.guildId, channelId: direct.channelId, status: direct.token ? 'ready' : 'signalling', direct: true };
   return voice ? { guildId: voice.guildId, channelId: voice.vcId, status: voice.conn.state.status } : null;
+}
+
+// ---- direct voice: V1 only joins (gateway op 4) and hands Discord's voice-server credentials to the client,
+// which runs the voice connection itself (audio never passes through the Pi).
+let direct = null; // { ws, guildId, channelId, sessionId, token, endpoint, at }
+function directSend() {
+  const d = direct;
+  if (!d?.sessionId || !d.token || !d.endpoint) return;
+  send(d.ws, { t: 'voiceCreds', guildId: d.guildId, channelId: d.channelId, userId: client.user.id, sessionId: d.sessionId, token: d.token, endpoint: d.endpoint });
+  broadcast({ t: 'voice', v: voiceStatus() });
+}
+const op4 = (g, channelId) => g.shard.send({ op: 4, d: { guild_id: g.id, channel_id: channelId, self_mute: false, self_deaf: false } });
+async function joinDirect(ws, vcId) {
+  const vc = client.channels.cache.get(vcId);
+  if (!vc?.isVoiceBased()) throw new Error('not a voice channel');
+  const perms = vc.permissionsFor(vc.guild.members.me);
+  if (!perms?.has(PermissionFlagsBits.Connect) || !perms.has(PermissionFlagsBits.Speak)) throw new Error('V1 cannot connect or speak there');
+  if (voice) await leaveVoice('switching to direct');
+  if (direct && direct.guildId !== vc.guild.id) leaveDirect('switching server');
+  const conn = getVoiceConnection(vc.guild.id); // V1's own music/TTS connection there would fight over the session
+  if (conn) { conn.destroy(); hooks.dropSession?.(vc.guild.id); }
+  const same = direct?.guildId === vc.guild.id;
+  direct = { ws, guildId: vc.guild.id, channelId: vc.id, sessionId: same ? direct.sessionId : null, token: null, endpoint: null, at: Date.now() };
+  op4(vc.guild, vc.id);
+  console.log(`client voice: direct join in ${vc.name}`);
+  broadcast({ t: 'voice', v: voiceStatus() });
+}
+function leaveDirect(why = 'left') {
+  if (!direct) return;
+  const g = client.guilds.cache.get(direct.guildId);
+  direct = null;
+  if (g) op4(g, null);
+  console.log(`client voice: direct left (${why})`);
+  broadcast({ t: 'voice', v: null, why });
+}
+function onRaw(p) {
+  const d = direct;
+  if (!d || !p?.d) return;
+  if (p.t === 'VOICE_STATE_UPDATE' && p.d.user_id === client.user.id && p.d.guild_id === d.guildId) {
+    if (!p.d.channel_id) {
+      if (Date.now() - d.at < 3000) return; // the leave of a connection we just replaced
+      direct = null;
+      console.log('client voice: direct disconnected by Discord');
+      broadcast({ t: 'voice', v: null, why: 'disconnected' });
+      return;
+    }
+    d.sessionId = p.d.session_id; d.channelId = p.d.channel_id;
+    directSend();
+  } else if (p.t === 'VOICE_SERVER_UPDATE' && p.d.guild_id === d.guildId) {
+    if (!p.d.endpoint) return; // server going away; a new update follows
+    d.token = p.d.token; d.endpoint = p.d.endpoint;
+    directSend();
+  }
 }
 
 async function joinVoice(ws, vcId) {
@@ -577,7 +634,24 @@ async function joinVoice(ws, vcId) {
   if (voice) { voice.listener.stop(); voice.conn.off('stateChange', voice.watch); }
   const was = !voice;
   voice = { guildId: vc.guild.id, vcId: vc.id, conn: null, owner: ws, listener: null, watch: null };
-  const conn = joinVoiceChannel({ channelId: vc.id, guildId: vc.guild.id, adapterCreator: vc.guild.voiceAdapterCreator, selfDeaf: false, selfMute: false });
+  const conn = joinVoiceChannel({ channelId: vc.id, guildId: vc.guild.id, adapterCreator: vc.guild.voiceAdapterCreator, selfDeaf: false, selfMute: false, debug: true });
+  // DAVE (Discord's voice E2EE) can wedge after someone joins or leaves: every packet fails to decrypt and
+  // the call goes silent while still connected. Failures only show as debug lines; if they run for 3 s, rebuild networking.
+  if (!conn.__daveWatch) {
+    conn.__daveWatch = true;
+    let since = 0, last = 0, fixed = 0;
+    conn.on('debug', (m) => {
+      if (!/Failed to decrypt|Invalidating transition|reinit/i.test(m)) return;
+      const now = Date.now();
+      if (now - last > 1500) { since = now; console.log(`client voice: ${m}`); }
+      last = now;
+      if (now - since > 3000 && now - fixed > 10_000) {
+        fixed = now; since = now;
+        console.log('client voice: decryption stuck 3 s, reconnecting voice networking');
+        try { conn.configureNetworking(); } catch (e) { console.error('client voice: reconnect failed:', e.message); }
+      }
+    });
+  }
   if (s) { s.tts.length = 0; s.vcId = vc.id; s.conn = conn; } // its queued TTS is stale by the time it'd be heard
   else conn.on(VoiceConnectionStatus.Disconnected, () => { try { conn.destroy(); } catch { /* gone */ } });
   voice.conn = conn;
@@ -684,6 +758,12 @@ async function route(req, res) {
   if (M === 'GET' && p[1] === 'state') {
     const guilds = [...client.guilds.cache.values()].sort((a, b) => (a.id === process.env.GUILD_ID ? -1 : b.id === process.env.GUILD_ID ? 1 : a.name.localeCompare(b.name)));
     return reply(res, 200, { me: who(client.user), home: process.env.GUILD_ID, guilds: guilds.map(guildInfo), voice: voiceStatus() });
+  }
+  if (M === 'GET' && p[1] === 'channels' && p[3] === 'viewers') { // who can see a channel (Discord's per-channel member list)
+    let ch = client.channels.cache.get(p[2]); if (ch?.isThread?.()) ch = ch.parent;
+    if (!ch?.guild) return reply(res, 404, { error: 'no such channel' });
+    const ids = [...ch.guild.members.cache.values()].filter((m) => ch.permissionsFor(m)?.has(PermissionFlagsBits.ViewChannel)).map((m) => m.id);
+    return reply(res, 200, { all: ids.length === ch.guild.members.cache.size, ids });
   }
   if (M === 'GET' && p[1] === 'guilds' && p[3] === 'members') {
     const g = client.guilds.cache.get(p[2]); if (!g) return reply(res, 404, { error: 'no such server' });
@@ -896,7 +976,7 @@ async function route(req, res) {
         const hook = hooks.find((w) => w.owner?.id === client.user.id && w.name === 'V1 Client') ?? await parent.createWebhook({ name: 'V1 Client' });
         delete out.reply;
         m = await hook.send({ ...out, username: String(b.as.name).slice(0, 80), avatarURL: b.as.avatar || undefined, threadId: ch.isThread() ? ch.id : undefined });
-      } else m = await ch.send(out);
+      } else { m = await ch.send(out); ownerTyped.add(m.id); }
       if (isDM(ch)) rememberDM(ch.recipientId);
       return reply(res, 200, { m: ser(m) });
     }
@@ -1203,8 +1283,9 @@ function start() {
       if (isBinary) { if (voice?.owner === ws && data[0] === 2) onMicFrame(data.subarray(1)); return; }
       let msg; try { msg = JSON.parse(data); } catch { return; }
       try {
-        if (msg.t === 'join') await joinVoice(ws, msg.channelId);
-        else if (msg.t === 'leave') { if (voice) await leaveVoice('left'); }
+        if (msg.t === 'join') { if (direct) leaveDirect('switching to relay'); await joinVoice(ws, msg.channelId); }
+        else if (msg.t === 'joinDirect') await joinDirect(ws, msg.channelId);
+        else if (msg.t === 'leave') { if (voice) await leaveVoice('left'); if (direct) leaveDirect('left'); }
         else if (msg.t === 'talkEnd') { if (voice?.owner === ws) endSpurt(); }
         else if (msg.t === 'ping') send(ws, { t: 'pong', at: msg.at });
       } catch (e) { send(ws, { t: 'error', error: e.message }); }
@@ -1212,6 +1293,7 @@ function start() {
     ws.on('close', () => {
       sockets.delete(ws);
       if (voice?.owner === ws) leaveVoice('client closed').catch(() => {});
+      if (direct?.ws === ws) leaveDirect('client closed');
       if (lockOn && sockets.size === 0) setTimeout(() => { if (!sockets.size) { console.log('client voice lock: released'); releasePiVoice(); } }, 5000);
     });
   });
@@ -1225,6 +1307,7 @@ function start() {
 function setup(onAll, c, h) {
   client = c; hooks = h;
   hookEvents(onAll);
+  client.on('raw', onRaw);
   alertHooks(onAll);
   onAll(Events.MessageCreate, (m) => { try { if (idxMsg(m) && m.channel?.isThread?.() && m.channel.parentId) IDX.thr.run(m.channel.id, m.channel.parentId, m.guildId, m.channel.name); } catch { /* */ } });
   onAll(Events.ClientReady, () => {
