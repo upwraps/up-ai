@@ -13,7 +13,7 @@ use image::{Frame, ImageBuffer, imageops::FilterType};
 
 use crate::api::rt;
 
-const RAM_CAP: usize = 96 << 20; // decoded pixels kept in memory
+const RAM_CAP: usize = 48 << 20; // decoded pixels kept in memory (up: halved to stay light)
 
 enum Slot {
   Loading(Vec<EntityId>),
@@ -31,8 +31,7 @@ pub struct Images {
 impl Global for Images {}
 
 fn cache_dir() -> PathBuf {
-  let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-  PathBuf::from(home).join(".cache/v1-native/img")
+  crate::paths::cache().join("img")
 }
 
 /// Discord CDN links carry expiring signatures; the picture behind them doesn't change.
@@ -66,7 +65,7 @@ async fn fetch(http: reqwest::Client, url: String) -> anyhow::Result<Vec<u8>> {
   Ok(b)
 }
 
-const MAX_FRAMES: usize = 200;
+const MAX_FRAMES: usize = 120;
 
 /// Shapes cut into the pixels with an anti-aliased edge (GPU clipping of images is jagged).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

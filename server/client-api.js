@@ -1,6 +1,6 @@
-// V1 Client: a local API so a bot's owner can chat and talk in VC as the bot.
-// Lives inside the V1 process (one bot login). HTTP + WebSocket, LAN only, long random key.
-// Voice: browser Opus frames in -> V1 plays them; V1 receives each speaker's Opus -> browser mixes.
+// up's ai: a local API so a bot's owner can chat (and talk in VC) as the bot. Based on V1 Client (AGPL-3.0).
+// Lives inside the bot process (one bot login). HTTP + WebSocket, this PC (or LAN) only, long random key.
+// Voice: browser Opus frames in -> the bot plays them; the bot receives each speaker's Opus -> browser mixes.
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -11,13 +11,19 @@ const { WebSocketServer } = require('ws');
 let ownerTyped = { add() {} };
 try { ownerTyped = require('./ownertyped.js'); } catch { /* not used */ }
 const { ChannelType, PermissionFlagsBits, Events, AttachmentBuilder, MessageFlags, ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, OverwriteType } = require('discord.js');
-const { joinVoiceChannel, getVoiceConnection, createAudioPlayer, createAudioResource, StreamType, AudioPlayerStatus,
-  VoiceConnectionStatus, EndBehaviorType, NoSubscriberBehavior, entersState } = require('@discordjs/voice');
+// voice is optional: without @discordjs/voice installed, joining a voice channel just reports it's off
+let dv = null;
+try { dv = require('@discordjs/voice'); } catch { /* voice off */ }
+const VOICE_OFF = () => { throw Object.assign(new Error("Voice isn't enabled on this bot."), { code: 'NOVOICE' }); };
+const { joinVoiceChannel = VOICE_OFF, getVoiceConnection = () => null, createAudioPlayer = VOICE_OFF, createAudioResource = VOICE_OFF, StreamType = {}, AudioPlayerStatus = {},
+  VoiceConnectionStatus = {}, EndBehaviorType = {}, NoSubscriberBehavior = {}, entersState = VOICE_OFF } = dv ?? {};
 
 const PORT = Number(process.env.CLIENT_API_PORT || 7380);
 const KEY_FILE = path.join(__dirname, '.secrets', 'client-key');
-// only private-network addresses may connect (override with CLIENT_API_ALLOW, a regex)
-const LAN = new RegExp(process.env.CLIENT_API_ALLOW || '^(::ffff:)?(10\\.\\d+\\.\\d+\\.\\d+|192\\.168\\.\\d+\\.\\d+|172\\.(1[6-9]|2\\d|3[01])\\.\\d+\\.\\d+)$');
+// only this PC and private-network addresses may connect (override with CLIENT_API_ALLOW, a regex)
+const LAN = new RegExp(process.env.CLIENT_API_ALLOW || '^(::1|(::ffff:)?(127\\.\\d+\\.\\d+\\.\\d+|10\\.\\d+\\.\\d+\\.\\d+|192\\.168\\.\\d+\\.\\d+|172\\.(1[6-9]|2\\d|3[01])\\.\\d+\\.\\d+))$');
+// listen on this PC only unless CLIENT_API_HOST says otherwise (0.0.0.0 = whole LAN)
+const HOST = process.env.CLIENT_API_HOST || '127.0.0.1';
 
 let client, hooks, KEY;
 const sockets = new Set();
@@ -39,7 +45,7 @@ const lanOk = (req) => LAN.test(req.socket.remoteAddress || '') && LAN.test(req.
 // ================================================================ bot-only extras ("Discord client +")
 const jsonFile = (name, def) => { const f = path.join(__dirname, name); return { get: () => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return def; } }, set: (v) => fs.writeFileSync(f, JSON.stringify(v)) }; };
 
-// ---- full-history index: every message V1 can read, backfilled politely, searchable with FTS5
+// ---- full-history index: every message the bot can read, backfilled politely, searchable with FTS5
 let IDX = null;
 function idxInit() {
   if (IDX || !hooks.db) return IDX;
@@ -93,7 +99,7 @@ async function backfillStep() { // one request at a time, ~3 per second: well in
     }
   } finally { backfillBusy = false; }
 }
-// every thread V1 can read: active ones plus each channel's archived ones (public, and private where it manages threads)
+// every thread the bot can read: active ones plus each channel's archived ones (public, and private where it manages threads)
 const THR = new Map(); let thrScanned = false;
 const starterCache = new Map(); // forum post id -> { text, image, author }
 const nap = (ms) => new Promise((ok) => setTimeout(ok, ms));
@@ -150,7 +156,7 @@ function searchIndex(gid, q) {
   return hooks.db.prepare(`SELECT id, channel, author, name, content, ts FROM client_fts WHERE ${where.join(' AND ')} ORDER BY CAST(ts AS INTEGER) DESC LIMIT 80`).all(...args);
 }
 
-// ---- name history: every nickname / display name / username V1 has seen a user use
+// ---- name history: every nickname / display name / username the bot has seen a user use
 function noteNames(u, m) {
   if (!idxInit() || !u) return;
   const now = Date.now();
@@ -214,9 +220,9 @@ function signupEmbed(s2) {
   return new EmbedBuilder().setColor(0x5865f2).setTitle(s2.title).setDescription(`${s2.desc ? s2.desc + '\n\n' : ''}${s2.people.length ? s2.people.map((id, i) => `${i + 1}. <@${id}>`).join('\n') : '*Nobody yet*'}`)
     .setFooter({ text: `${s2.people.length}${s2.max ? ' / ' + s2.max : ''} signed up` });
 }
-const signupRow = () => new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('v1c:join').setLabel('Join').setStyle(ButtonStyle.Success), new ButtonBuilder().setCustomId('v1c:leave').setLabel('Leave').setStyle(ButtonStyle.Secondary));
+const signupRow = () => new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('upai:join').setLabel('Join').setStyle(ButtonStyle.Success), new ButtonBuilder().setCustomId('upai:leave').setLabel('Leave').setStyle(ButtonStyle.Secondary));
 async function handle(i) { // called from the bot's InteractionCreate before its own handlers
-  if (!i.isButton?.() || !i.customId.startsWith('v1c:')) return false;
+  if (!i.isButton?.() || !i.customId.startsWith('upai:')) return false;
   const [, kind, arg] = i.customId.split(':');
   try {
     if (kind === 'role') {
@@ -241,7 +247,7 @@ async function handle(i) { // called from the bot's InteractionCreate before its
 }
 
 // ---------------------------------------------------------------- DMs
-// Bots can't list their DM channels, so remember who V1 has DMs with.
+// Bots can't list their DM channels, so remember who the bot has DMs with.
 const DM_FILE = path.join(__dirname, 'client-dms.json');
 const dmUsers = new Set((() => { try { return JSON.parse(fs.readFileSync(DM_FILE, 'utf8')); } catch { return []; } })());
 const isDM = (ch) => !!ch?.isDMBased?.() && !ch.guild;
@@ -265,10 +271,11 @@ async function dmList() {
   return out.sort((a, b) => (BigInt(b.last) > BigInt(a.last) ? 1 : -1));
 }
 
-// V1's status/activity, set from the client's settings; kept across restarts
+// The bot's status/activity, set from the client's settings; kept across restarts
 const PRESENCE_FILE = path.join(__dirname, 'client-presence.json');
 let presence = (() => { try { return JSON.parse(fs.readFileSync(PRESENCE_FILE, 'utf8')); } catch { return { status: 'online', activity: null }; } })();
 function applyPresence() {
+  if (hooks?.onPresence) return hooks.onPresence(presence); // the host bot owns the status line
   const act = presence.activity ? [{ type: presence.activity.type, name: presence.activity.name, ...(presence.activity.type === 4 ? { state: presence.activity.name } : {}) }] : [];
   client.user?.setPresence({ status: presence.status, activities: act });
 }
@@ -399,7 +406,7 @@ function profileOf(g, uid) {
     roles: m ? [...m.roles.cache.values()].filter((r) => r.id !== g.id).sort((a, b) => b.position - a.position).map((r) => ({ id: r.id, name: r.name, color: r.color ? hex(r.color) : null })) : [] };
 }
 function guildInfo(g) {
-  // like Discord: only threads V1 has joined, and never forum posts (a forum shows as one channel)
+  // like Discord: only threads the bot has joined, and never forum posts (a forum shows as one channel)
   const threads = [...g.channels.cache.values()].filter((c) => c.isThread() && !c.archived && c.joined && canSee(c)
     && ![ChannelType.GuildForum, ChannelType.GuildMedia].includes(c.parent?.type)).map((c) => ({ ...chanInfo(c), thread: true }));
   const chans = [...g.channels.cache.values()].filter((c) => !c.isThread() && canSee(c)
@@ -445,7 +452,7 @@ function hookEvents(on) {
   const react = async (r, user, added) => {
     if (!sockets.size || (!r.message.guildId && !isDM(r.message.channel))) return;
     let count = r.count, me = !!r.me;
-    if (r.partial || r.message.partial || count == null) { // only ask Discord when the cache doesn't know (V1 reacts to every count; a fetch each time would hit rate limits)
+    if (r.partial || r.message.partial || count == null) { // only ask Discord when the cache doesn't know (The bot reacts to every count; a fetch each time would hit rate limits)
       try { const fresh = await r.message.channel.messages.fetch({ message: r.message.id, force: true }); const fr = fresh.reactions.cache.get(r.emoji.id ?? r.emoji.name); count = fr?.count ?? 0; me = !!fr?.me; }
       catch { count = count ?? 0; }
     }
@@ -490,24 +497,25 @@ function hookEvents(on) {
 }
 
 // ---------------------------------------------------------------- voice
-// Voice lock: while the client is open, V1's own voice features (follow, TTS, music) stay off and V1 leaves any VC.
+// Voice lock: while the client is open, the bot's own voice features (follow, TTS, music) stay off and the bot leaves any VC.
 const LOCK_FILE = path.join(__dirname, 'client-voicelock.json');
 let lockOn = (() => { try { return JSON.parse(fs.readFileSync(LOCK_FILE, 'utf8')).on !== false; } catch { return true; } })();
 const locked = () => lockOn && sockets.size > 0;
 const owns = (guildId) => (!!voice && voice.guildId === guildId) || locked();
-function kickPiVoice() { // drop every V1 voice session except the one the client is using
+function kickPiVoice() { // drop every the bot voice session except the one the client is using
   for (const gid of [...hooks.sessions.keys()]) {
     if (voice?.guildId === gid) continue;
     getVoiceConnection(gid)?.destroy();
     hooks.dropSession(gid);
-    console.log('client voice lock: V1 left voice in ' + (client.guilds.cache.get(gid)?.name ?? gid));
+    console.log('client voice lock: The bot left voice in ' + (client.guilds.cache.get(gid)?.name ?? gid));
   }
 }
 function releasePiVoice() {
   for (const g of client.guilds.cache.values()) hooks.followVoice(g).catch(() => {});
 }
 
-const player = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Play, maxMissedFrames: 15 } });
+// without voice, a stand-in player that never plays (so nothing at load time needs @discordjs/voice)
+const player = dv ? createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Play, maxMissedFrames: 15 } }) : Object.assign(new (require('node:events'))(), { play() {}, stop() {}, state: { status: 'idle' } });
 player.on('error', (e) => console.error('client voice player:', e.message));
 player.on('stateChange', (o, n) => { if (voice && o.status !== n.status) broadcast({ t: 'selfSpeaking', on: n.status === AudioPlayerStatus.Playing }); });
 
@@ -568,7 +576,7 @@ function voiceStatus() {
   return voice ? { guildId: voice.guildId, channelId: voice.vcId, status: voice.conn.state.status } : null;
 }
 
-// ---- direct voice: V1 only joins (gateway op 4) and hands Discord's voice-server credentials to the client,
+// ---- direct voice: The bot only joins (gateway op 4) and hands Discord's voice-server credentials to the client,
 // which runs the voice connection itself (audio never passes through the Pi).
 let direct = null; // { ws, guildId, channelId, sessionId, token, endpoint, at }
 function directSend() {
@@ -582,10 +590,10 @@ async function joinDirect(ws, vcId) {
   const vc = client.channels.cache.get(vcId);
   if (!vc?.isVoiceBased()) throw new Error('not a voice channel');
   const perms = vc.permissionsFor(vc.guild.members.me);
-  if (!perms?.has(PermissionFlagsBits.Connect) || !perms.has(PermissionFlagsBits.Speak)) throw new Error('V1 cannot connect or speak there');
+  if (!perms?.has(PermissionFlagsBits.Connect) || !perms.has(PermissionFlagsBits.Speak)) throw new Error('The bot cannot connect or speak there');
   if (voice) await leaveVoice('switching to direct');
   if (direct && direct.guildId !== vc.guild.id) leaveDirect('switching server');
-  const conn = getVoiceConnection(vc.guild.id); // V1's own music/TTS connection there would fight over the session
+  const conn = getVoiceConnection(vc.guild.id); // The bot's own music/TTS connection there would fight over the session
   if (conn) { conn.destroy(); hooks.dropSession?.(vc.guild.id); }
   const same = direct?.guildId === vc.guild.id;
   direct = { ws, guildId: vc.guild.id, channelId: vc.id, sessionId: same ? direct.sessionId : null, token: null, endpoint: null, at: Date.now() };
@@ -626,11 +634,11 @@ async function joinVoice(ws, vcId) {
   if (!vc?.isVoiceBased()) throw new Error('not a voice channel');
   const me = vc.guild.members.me;
   const perms = vc.permissionsFor(me);
-  if (!perms?.has(PermissionFlagsBits.Connect) || !perms.has(PermissionFlagsBits.Speak)) throw new Error('V1 cannot connect or speak there');
+  if (!perms?.has(PermissionFlagsBits.Connect) || !perms.has(PermissionFlagsBits.Speak)) throw new Error('The bot cannot connect or speak there');
   if (voice && voice.guildId !== vc.guild.id) await leaveVoice('switching server');
   if (voice && voice.vcId === vc.id) { voice.owner = ws; send(ws, { t: 'voice', v: voiceStatus() }); return; }
 
-  const s = hooks.sessions.get(vc.guild.id); // V1's TTS/music session, if it has one there
+  const s = hooks.sessions.get(vc.guild.id); // The bot's TTS/music session, if it has one there
   if (voice) { voice.listener.stop(); voice.conn.off('stateChange', voice.watch); }
   const was = !voice;
   voice = { guildId: vc.guild.id, vcId: vc.id, conn: null, owner: ws, listener: null, watch: null };
@@ -697,28 +705,28 @@ async function leaveVoice(why = 'left') {
 // ---------------------------------------------------------------- http
 // Discord's error codes in plain English, so the client can say WHY something failed
 const REASONS = {
-  10003: 'That channel no longer exists.', 10004: 'V1 is not in that server any more.', 10007: 'That person is not in this server.', 10008: 'That message was already deleted.',
+  10003: 'That channel no longer exists.', 10004: 'The bot is not in that server any more.', 10007: 'That person is not in this server.', 10008: 'That message was already deleted.',
   10011: 'That role no longer exists.', 10013: 'Discord has no user with that ID.', 10014: 'That emoji no longer exists.', 10026: 'That person is not banned.', 10060: 'That sticker no longer exists.',
-  20028: 'Discord is rate limiting V1 here. Wait a few seconds and try again.', 30005: 'This server already has the maximum of 250 roles.', 30007: 'This channel already has the maximum of 15 webhooks.',
+  20028: 'Discord is rate limiting the bot here. Wait a few seconds and try again.', 30005: 'This server already has the maximum of 250 roles.', 30007: 'This channel already has the maximum of 15 webhooks.',
   30008: 'This server has no free emoji slots left (boost level decides how many).', 30010: 'That message already has 20 different reactions.', 30013: 'This server already has the maximum number of channels.',
   30039: 'This server has no free sticker slots left.', 40005: 'That file is too big for this server (10 MB without boosts).', 40058: 'That message is too old to forward or crosspost.',
-  50001: 'V1 cannot see that channel (no View Channel permission there).', 50005: 'V1 can only edit its own messages.', 50006: 'Discord will not send an empty message.',
-  50007: 'Cannot DM them: they have DMs from server members turned off, or share no server with V1.', 50008: 'Messages cannot be sent in a voice channel V1 is not allowed to post in.',
-  50013: 'V1 does not have permission to do that here.', 50021: 'System messages cannot be edited or deleted.', 50024: 'That cannot be done in this kind of channel.',
+  50001: 'The bot cannot see that channel (no View Channel permission there).', 50005: 'The bot can only edit its own messages.', 50006: 'Discord will not send an empty message.',
+  50007: 'Cannot DM them: they have DMs from server members turned off, or share no server with the bot.', 50008: 'Messages cannot be sent in a voice channel the bot is not allowed to post in.',
+  50013: 'The bot does not have permission to do that here.', 50021: 'System messages cannot be edited or deleted.', 50024: 'That cannot be done in this kind of channel.',
   50034: 'Bulk delete only works on messages younger than 14 days.', 50035: 'Discord rejected some of the values.', 50045: 'That file is too big.', 50046: 'That image is not a valid PNG, JPG or GIF.',
-  50055: 'Invalid server.', 50083: 'That thread is archived.', 50101: 'Only server owners can do that (V1 is not the owner).', 160002: 'That message already has a thread.',
+  50055: 'Invalid server.', 50083: 'That thread is archived.', 50101: 'Only server owners can do that (The bot is not the owner).', 160002: 'That message already has a thread.',
   160004: 'A thread was already started from that message.', 170005: 'That sticker is not allowed in this server.',
 };
-const NEEDS = { '/kick': 'Kick Members', '/ban': 'Ban Members', '/timeout': 'Timeout Members', '/role': 'Manage Roles (and the role must be below V1\'s top role)', '/nick': 'Manage Nicknames',
+const NEEDS = { '/kick': 'Kick Members', '/ban': 'Ban Members', '/timeout': 'Timeout Members', '/role': 'Manage Roles (and the role must be below the bot\'s top role)', '/nick': 'Manage Nicknames',
   '/pin': 'Pin Messages', '/purge': 'Manage Messages', '/noembeds': 'Manage Messages', 'manage/roles': 'Manage Roles', 'manage/channels': 'Manage Channels', 'manage/emojis': 'Manage Expressions',
   'manage/stickers': 'Manage Expressions', 'manage/invites': 'Manage Server', 'manage/bans': 'Ban Members', 'manage/audit': 'View Audit Log', 'manage/webhooks': 'Manage Webhooks', 'manage/overview': 'Manage Server',
   '/reactions': 'Add Reactions', '/thread': 'Create Public Threads', '/messages': 'Send Messages' };
 function explain(e, path) {
   let why = REASONS[e.code] ?? null;
-  if (e.code === 50013) { const k = Object.keys(NEEDS).find((x) => path.includes(x)); if (k) why = `V1 does not have permission to do that here. It needs: ${NEEDS[k]}.`; if (/role|kick|ban|timeout|nick/.test(path)) why += ' It also cannot act on people whose top role is above V1\'s.'; }
+  if (e.code === 50013) { const k = Object.keys(NEEDS).find((x) => path.includes(x)); if (k) why = `The bot does not have permission to do that here. It needs: ${NEEDS[k]}.`; if (/role|kick|ban|timeout|nick/.test(path)) why += ' It also cannot act on people whose top role is above the bot\'s.'; }
   if (e.code === 50035 && e.rawError?.errors) why += ' ' + JSON.stringify(e.rawError.errors).match(/"message":"([^"]+)"/)?.[1];
   if (!why && /ECONN|ETIMEDOUT|ENOTFOUND|fetch failed/i.test(e.message)) why = 'The Pi could not reach Discord just then (internet blip). Try again.';
-  if (!why && e.status === 429) why = 'Discord is rate limiting V1. Wait a moment.';
+  if (!why && e.status === 429) why = 'Discord is rate limiting the bot. Wait a moment.';
   return why ? `${why}` : e.message;
 }
 function reply(res, code, body) {
@@ -740,9 +748,9 @@ function body(req, limit = 30 * 1024 * 1024) {
 async function textChannel(id) { // cache first, then ask Discord (DMs and threads aren't cached after a restart)
   let ch = client.channels.cache.get(id);
   if (!ch) ch = await client.channels.fetch(id).catch(() => null);
-  if (!ch) throw Object.assign(new Error('That channel no longer exists, or V1 was removed from it.'), { code: 404 });
-  if ((!ch.guild && !isDM(ch)) || !ch.isTextBased()) throw Object.assign(new Error('That isn\'t a channel V1 can read messages in.'), { code: 404 });
-  if (!canSee(ch)) throw Object.assign(new Error('V1 can\'t see that channel (no View Channel permission).'), { code: 404 });
+  if (!ch) throw Object.assign(new Error('That channel no longer exists, or the bot was removed from it.'), { code: 404 });
+  if ((!ch.guild && !isDM(ch)) || !ch.isTextBased()) throw Object.assign(new Error('That isn\'t a channel the bot can read messages in.'), { code: 404 });
+  if (!canSee(ch)) throw Object.assign(new Error('The bot can\'t see that channel (no View Channel permission).'), { code: 404 });
   return ch;
 }
 function emojiParam(s) { return decodeURIComponent(s); }
@@ -777,7 +785,7 @@ async function route(req, res) {
     return pr ? reply(res, 200, pr) : reply(res, 404, { error: 'no such user' });
   }
   if (p[1] === 'guilds' && p[3] === 'manage') return manage(req, res, url, p, M);
-  if (p[1] === 'guilds' && p[3] === 'members' && p[4]) { // server actions, done as V1
+  if (p[1] === 'guilds' && p[3] === 'members' && p[4]) { // server actions, done as the bot
     const g = client.guilds.cache.get(p[2]); if (!g) return reply(res, 404, { error: 'no such server' });
     const me = g.members.me;
     const mem = await g.members.fetch(p[4]).catch(() => null);
@@ -791,7 +799,7 @@ async function route(req, res) {
     }
     if (M !== 'POST') return reply(res, 404, { error: 'not found' });
     const b = await body(req);
-    const reason = b.reason ? String(b.reason).slice(0, 400) : 'via V1 Client';
+    const reason = b.reason ? String(b.reason).slice(0, 400) : 'via up-ai';
     if (act === 'ban') { await g.members.ban(p[4], { reason, deleteMessageSeconds: Math.min(604800, Number(b.deleteSeconds) || 0) }); return reply(res, 200, { ok: true }); }
     if (!mem) return reply(res, 404, { error: 'not in this server' });
     if (act === 'kick') await mem.kick(reason);
@@ -806,7 +814,7 @@ async function route(req, res) {
     const b = await body(req); await g.members.me.setNickname(b.nick || null);
     return reply(res, 200, { ok: true });
   }
-  if (p[1] === 'me') { // V1's own profile: username, avatar, banner, About Me (= the app description)
+  if (p[1] === 'me') { // The bot's own profile: username, avatar, banner, About Me (= the app description)
     if (M === 'POST') {
       const b = await body(req);
       if (b.username) await client.user.setUsername(String(b.username).slice(0, 32));
@@ -879,10 +887,10 @@ async function route(req, res) {
     else if (b.channelId) targets = [...(g.channels.cache.get(b.channelId)?.members?.values() ?? [])].filter((m) => m.id !== client.user.id);
     let n = 0;
     for (const m of targets) {
-      if (b.action === 'move') await m.voice.setChannel(b.to, 'V1 Client');
-      else if (b.action === 'mute') await m.voice.setMute(!!b.on, 'V1 Client');
-      else if (b.action === 'deafen') await m.voice.setDeaf(!!b.on, 'V1 Client');
-      else if (b.action === 'disconnect') await m.voice.disconnect('V1 Client');
+      if (b.action === 'move') await m.voice.setChannel(b.to, 'up-ai');
+      else if (b.action === 'mute') await m.voice.setMute(!!b.on, 'up-ai');
+      else if (b.action === 'deafen') await m.voice.setDeaf(!!b.on, 'up-ai');
+      else if (b.action === 'disconnect') await m.voice.disconnect('up-ai');
       n++;
     }
     return reply(res, 200, { done: n });
@@ -918,7 +926,7 @@ async function route(req, res) {
   if (p[1] === 'channels' && p[2] && p[3] === 'posts') { // forum / media channel: its posts are threads
     const ch = client.channels.cache.get(p[2]) ?? await client.channels.fetch(p[2]).catch(() => null);
     if (!ch || ![ChannelType.GuildForum, ChannelType.GuildMedia].includes(ch.type)) return reply(res, 404, { error: 'That isn\'t a forum channel.' });
-    if (!canSee(ch)) return reply(res, 404, { error: 'V1 can\'t see that channel (no View Channel permission).' });
+    if (!canSee(ch)) return reply(res, 404, { error: 'The bot can\'t see that channel (no View Channel permission).' });
     if (M === 'POST') {
       const b = await body(req);
       const name = String(b.name || '').trim().slice(0, 100); if (!name) return reply(res, 400, { error: 'A post needs a title.' });
@@ -973,7 +981,7 @@ async function route(req, res) {
       if (b.as?.name && !isDM(ch)) { // send as anyone: a webhook with a custom name and avatar
         const parent = ch.isThread() ? ch.parent : ch;
         const hooks = await parent.fetchWebhooks();
-        const hook = hooks.find((w) => w.owner?.id === client.user.id && w.name === 'V1 Client') ?? await parent.createWebhook({ name: 'V1 Client' });
+        const hook = hooks.find((w) => w.owner?.id === client.user.id && w.name === "up's ai") ?? await parent.createWebhook({ name: "up's ai" });
         delete out.reply;
         m = await hook.send({ ...out, username: String(b.as.name).slice(0, 80), avatarURL: b.as.avatar || undefined, threadId: ch.isThread() ? ch.id : undefined });
       } else { m = await ch.send(out); ownerTyped.add(m.id); }
@@ -1014,7 +1022,7 @@ async function route(req, res) {
     if (M === 'POST' && p[3] === 'rolepicker') {
       const b = await body(req);
       const rows = []; let row = new ActionRowBuilder();
-      for (const r of b.roles.slice(0, 25)) { if (row.components.length === 5) { rows.push(row); row = new ActionRowBuilder(); } const bt = new ButtonBuilder().setCustomId('v1c:role:' + r.id).setLabel(String(r.label || ch.guild.roles.cache.get(r.id)?.name || 'Role').slice(0, 80)).setStyle(ButtonStyle.Secondary); if (r.emoji) bt.setEmoji(r.emoji); row.addComponents(bt); }
+      for (const r of b.roles.slice(0, 25)) { if (row.components.length === 5) { rows.push(row); row = new ActionRowBuilder(); } const bt = new ButtonBuilder().setCustomId('upai:role:' + r.id).setLabel(String(r.label || ch.guild.roles.cache.get(r.id)?.name || 'Role').slice(0, 80)).setStyle(ButtonStyle.Secondary); if (r.emoji) bt.setEmoji(r.emoji); row.addComponents(bt); }
       if (row.components.length) rows.push(row);
       const m = await ch.send({ content: b.text || 'Pick your roles:', components: rows, allowedMentions: { parse: [] } });
       return reply(res, 200, { m: ser(m) });
@@ -1027,19 +1035,19 @@ async function route(req, res) {
     }
     if (M === 'POST' && p[3] === 'lock') { // lock / unlock: @everyone can't send
       const b = await body(req);
-      await ch.permissionOverwrites.edit(ch.guild.roles.everyone, { SendMessages: b.on ? false : null }, { reason: 'V1 Client', type: OverwriteType.Role });
+      await ch.permissionOverwrites.edit(ch.guild.roles.everyone, { SendMessages: b.on ? false : null }, { reason: 'up-ai', type: OverwriteType.Role });
       return reply(res, 200, { locked: !!b.on });
     }
     if (M === 'POST' && p[3] === 'threadact' && ch.isThread?.()) { // Discord's thread menu: leave / close / lock
       const b = await body(req);
       if (b.action === 'leave') await ch.leave();
-      else if (b.action === 'close') await ch.setArchived(true, 'V1 Client');
-      else if (b.action === 'lock') await ch.setLocked(!!b.on, 'V1 Client');
+      else if (b.action === 'close') await ch.setArchived(true, 'up-ai');
+      else if (b.action === 'lock') await ch.setLocked(!!b.on, 'up-ai');
       else return reply(res, 400, { error: 'unknown action' });
       broadcast({ t: 'guild', g: guildInfo(ch.guild) });
       return reply(res, 200, { ok: true, locked: !!ch.locked });
     }
-    if (M === 'POST' && p[3] === 'clone') { const c2 = await ch.clone({ reason: 'V1 Client' }); return reply(res, 200, { id: c2.id }); }
+    if (M === 'POST' && p[3] === 'clone') { const c2 = await ch.clone({ reason: 'up-ai' }); return reply(res, 200, { id: c2.id }); }
     if (M === 'GET' && p[3] === 'viewers') { // who can see this channel (Discord's member list is per channel)
       if (!ch.guild) return reply(res, 200, { all: true, ids: [] });
       const ev = ch.permissionsFor(ch.guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel);
@@ -1054,7 +1062,7 @@ async function route(req, res) {
 }
 
 // GIF videos as animated WebP. WebKitGTK's <video> deadlocked the client twice on GIF-heavy channels (8 Nov),
-// so V1 converts each clip once with ffmpeg (low priority, one at a time) and the client shows a plain <img>.
+// so the bot converts each clip once with ffmpeg (low priority, one at a time) and the client shows a plain <img>.
 const { spawn } = require('node:child_process');
 const GIF_DIR = path.join(__dirname, 'gifcache');
 fs.mkdirSync(GIF_DIR, { recursive: true });
@@ -1089,7 +1097,7 @@ function gifWarm(src, w = 400) {
   const job = new Promise((ok) => gifQueue.push({ src, out, w, done: ok })); gifJobs.set(out, job); gifRun(); job.finally(() => gifJobs.delete(out));
 }
 function warmMessage(m) { for (const e of m.embeds || []) if (e.data?.type === 'gifv' && e.video) gifWarm(e.video.proxyURL || e.video.url); }
-// MessageLogger: Discord deletes a message's files along with it, so V1 keeps a copy of each image/clip as it
+// MessageLogger: Discord deletes a message's files along with it, so the bot keeps a copy of each image/clip as it
 // arrives (10 MB each at most, 500 MB total, oldest out). The client switches a deleted message's files to /att/<id>.
 const ATT_DIR = path.join(__dirname, 'attcache');
 fs.mkdirSync(ATT_DIR, { recursive: true });
@@ -1170,7 +1178,7 @@ function serveStatic(req, res) {
   });
 }
 
-// ---------------------------------------------------------------- server settings (as V1)
+// ---------------------------------------------------------------- server settings (as the bot)
 const PERMS = Object.keys(PermissionFlagsBits);
 async function manage(req, res, url, p, M) {
   const g = client.guilds.cache.get(p[2]); if (!g) return reply(res, 404, { error: 'no such server' });
@@ -1192,13 +1200,13 @@ async function manage(req, res, url, p, M) {
       members: g.memberCount, boosts: g.premiumSubscriptionCount ?? 0, tier: g.premiumTier, created: g.createdTimestamp, owner: g.ownerId, perms: me.permissions.toArray(), allPerms: PERMS });
   }
   if (what === 'roles') {
-    if (M === 'POST' && !id) { const r = await g.roles.create({ name: b.name || 'new role', color: b.color || undefined, reason: 'V1 Client' }); return reply(res, 200, roleOut(r)); }
+    if (M === 'POST' && !id) { const r = await g.roles.create({ name: b.name || 'new role', color: b.color || undefined, reason: 'up-ai' }); return reply(res, 200, roleOut(r)); }
     if (M === 'POST' && id === 'order') { await g.roles.setPositions(b.order.map((x) => ({ role: x.id, position: x.pos }))); return reply(res, 200, { ok: true }); }
     if (id) {
       const r = g.roles.cache.get(id); if (!r) return reply(res, 404, { error: 'no such role' });
-      if (M === 'DELETE') { await r.delete('V1 Client'); return reply(res, 200, { ok: true }); }
+      if (M === 'DELETE') { await r.delete('up-ai'); return reply(res, 200, { ok: true }); }
       if (M === 'PATCH') await r.edit({ name: b.name ?? undefined, color: b.color === '' ? 0 : b.color ?? undefined, hoist: b.hoist ?? undefined, mentionable: b.mentionable ?? undefined,
-        permissions: b.perms ? b.perms.filter((x) => PERMS.includes(x)) : undefined, reason: 'V1 Client' });
+        permissions: b.perms ? b.perms.filter((x) => PERMS.includes(x)) : undefined, reason: 'up-ai' });
       return reply(res, 200, roleOut(r));
     }
     return reply(res, 200, { roles: [...g.roles.cache.values()].sort((a, c) => c.position - a.position).map(roleOut), myTop: me.roles.highest.position });
@@ -1218,13 +1226,13 @@ async function manage(req, res, url, p, M) {
   }
   if (what === 'invites') {
     if (M === 'POST') { const ch = g.channels.cache.get(b.channel) ?? g.systemChannel ?? g.channels.cache.find((c) => c.type === ChannelType.GuildText);
-      const inv = await ch.createInvite({ maxAge: Number(b.maxAge) || 0, maxUses: Number(b.maxUses) || 0, unique: true, reason: 'V1 Client' }); return reply(res, 200, { code: inv.code, url: inv.url }); }
+      const inv = await ch.createInvite({ maxAge: Number(b.maxAge) || 0, maxUses: Number(b.maxUses) || 0, unique: true, reason: 'up-ai' }); return reply(res, 200, { code: inv.code, url: inv.url }); }
     if (M === 'DELETE' && id) { await g.invites.delete(id); return reply(res, 200, { ok: true }); }
     const list = await g.invites.fetch();
     return reply(res, 200, { invites: [...list.values()].map((i) => ({ code: i.code, channel: i.channel?.name, by: i.inviter?.username ?? null, uses: i.uses, max: i.maxUses, expires: i.expiresTimestamp })) });
   }
   if (what === 'bans') {
-    if (M === 'DELETE' && id) { await g.members.unban(id, 'V1 Client'); return reply(res, 200, { ok: true }); }
+    if (M === 'DELETE' && id) { await g.members.unban(id, 'up-ai'); return reply(res, 200, { ok: true }); }
     const list = await g.bans.fetch({ limit: 1000 });
     return reply(res, 200, { bans: [...list.values()].map((x) => ({ id: x.user.id, name: x.user.globalName ?? x.user.username, username: x.user.username, avatar: x.user.displayAvatarURL({ size: 64 }), reason: x.reason })) });
   }
@@ -1242,12 +1250,12 @@ async function manage(req, res, url, p, M) {
   if (what === 'channels') {
     if (M === 'POST' && !id) {
       const type = { text: ChannelType.GuildText, voice: ChannelType.GuildVoice, category: ChannelType.GuildCategory, announcement: ChannelType.GuildAnnouncement, stage: ChannelType.GuildStageVoice, forum: ChannelType.GuildForum }[b.type] ?? ChannelType.GuildText;
-      const c = await g.channels.create({ name: b.name || 'new-channel', type, parent: b.parent || undefined, reason: 'V1 Client' }); return reply(res, 200, { id: c.id });
+      const c = await g.channels.create({ name: b.name || 'new-channel', type, parent: b.parent || undefined, reason: 'up-ai' }); return reply(res, 200, { id: c.id });
     }
     const c = g.channels.cache.get(id); if (!c) return reply(res, 404, { error: 'no such channel' });
-    if (M === 'DELETE') { await c.delete('V1 Client'); return reply(res, 200, { ok: true }); }
+    if (M === 'DELETE') { await c.delete('up-ai'); return reply(res, 200, { ok: true }); }
     if (M === 'PATCH') await c.edit({ name: b.name ?? undefined, topic: b.topic ?? undefined, nsfw: b.nsfw ?? undefined, rateLimitPerUser: b.slowmode ?? undefined,
-      bitrate: b.bitrate ?? undefined, userLimit: b.userLimit ?? undefined, parent: b.parent === '' ? null : b.parent ?? undefined, reason: 'V1 Client' });
+      bitrate: b.bitrate ?? undefined, userLimit: b.userLimit ?? undefined, parent: b.parent === '' ? null : b.parent ?? undefined, reason: 'up-ai' });
     return reply(res, 200, { id: c.id, name: c.name, type: c.type, topic: c.topic ?? '', nsfw: !!c.nsfw, slowmode: c.rateLimitPerUser ?? 0, bitrate: c.bitrate ?? null, userLimit: c.userLimit ?? null, parent: c.parentId });
   }
   return reply(res, 404, { error: 'unknown setting' });
@@ -1300,7 +1308,7 @@ function start() {
   setInterval(() => { for (const ws of sockets) { if (!ws.isAlive) { ws.terminate(); continue; } ws.isAlive = false; ws.ping(); } }, 15_000).unref();
   server.on('error', (e) => console.error('client api:', e.message));
   watchWeb();
-  server.listen(PORT, '0.0.0.0', () => console.log(`client api on :${PORT} (LAN only)`));
+  server.listen(PORT, HOST, () => console.log(`up's ai api on ${HOST}:${PORT}`));
 }
 
 // setup() only hooks events (safe in selftest); main() calls start() to open the port.

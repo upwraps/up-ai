@@ -1,26 +1,27 @@
 [package]
-name = "discord-gpui-bot-client"
+name = "up-ai"
 version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
+description = "up's ai: use Discord as your bot, with an AI note-taker built in. Based on V1 Client by PointOfPressure."
 
 [[bin]]
-name = "DiscordGPUIBotClient"
+name = "up-ai"
 path = "src/main.rs"
 
 [dependencies]
 gpui = { package = "gpui-fast", version = "0.1.15" }
-gpui_platform = { package = "gpui-fast-platform", version = "0.1.15", features = ["x11", "wayland"] }
 gpui-component = { version = "=0.9.1", features = ["gpui-fast"] }
 gpui-base = { version = "=0.9.1", features = ["gpui-fast"] }
 mimalloc = { version = "0.1", default-features = false }
 rust-embed = "8"
 emojis = "0.9"
 unicode-segmentation = "1"
-cpal = "0.15"
-opus = "0.3"
-rdev = "0.5"
-nnnoiseless = { version = "0.5", default-features = false }
+# voice (optional: cargo build --features voice; needs CMake for Opus)
+cpal = { version = "0.15", optional = true }
+opus = { version = "0.3", optional = true }
+rdev = { version = "0.5", optional = true }
+nnnoiseless = { version = "0.5", default-features = false, optional = true }
 parking_lot = "0.12"
 anyhow = "1"
 chrono = "0.4"
@@ -37,16 +38,28 @@ tokio-tungstenite = "0.24"
 velato = { version = "0.12", default-features = false }
 vello_cpu = { version = "0.4", default-features = false, features = ["std", "u8_pipeline"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { package = "gpui-fast-platform", version = "0.1.15", features = ["x11", "wayland"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+gpui_platform = { package = "gpui-fast-platform", version = "0.1.15" }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 [profile.release]
 opt-level = 3
 lto = "thin"
 codegen-units = 16
 debug = false
+strip = true
 
 [patch.crates-io]
 # one-line fix: treat Apple Color Emoji as an emoji font (see vendor/gpui-fast-wgpu)
 gpui-fast-wgpu = { path = "vendor/gpui-fast-wgpu" }
 
 [features]
-# frame profiler for V1_BENCH (cargo build --features prof)
+default = []
+voice = ["dep:cpal", "dep:opus", "dep:rdev", "dep:nnnoiseless"]
+# frame profiler for UP_BENCH (cargo build --features prof)
 prof = ["gpui/profiler"]

@@ -1,4 +1,4 @@
-//! Tiny persisted settings in ~/.local/share/v1-native/prefs.json (written off the UI thread).
+//! Tiny persisted settings in <data dir>/prefs.json (written off the UI thread).
 
 use std::{
   collections::HashMap,
@@ -9,8 +9,7 @@ use std::{
 use serde_json::{Map, Value};
 
 fn path() -> PathBuf {
-  let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-  PathBuf::from(home).join(".local/share/v1-native/prefs.json")
+  crate::paths::data().join("prefs.json")
 }
 
 fn data() -> &'static Mutex<Map<String, Value>> {

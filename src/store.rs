@@ -17,7 +17,7 @@ use crate::{
 };
 
 pub const DMS: u64 = 0;
-const KEEP_CHATS: usize = 40;
+const KEEP_CHATS: usize = 15; // up: fewer open chats kept in memory
 
 #[derive(Default)]
 pub struct NameMaps {
@@ -921,7 +921,7 @@ impl Store {
 
   /// ~/Soundboard, ordered by the number in front of each name ("101 vine boom.mp3").
   pub fn sounds() -> Vec<(String, std::path::PathBuf, Option<String>)> {
-    let dir = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("Soundboard");
+    let dir = crate::paths::home().join("Soundboard");
     let mut v: Vec<(u32, String, std::path::PathBuf, Option<String>)> = std::fs::read_dir(&dir)
       .into_iter()
       .flatten()

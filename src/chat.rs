@@ -1639,7 +1639,7 @@ impl Rend {
         
         .outline(t::line_strong())
         .text_color(t::strong())
-        .font_family("gg sans mono")
+        .font_family(crate::theme::MONO)
         .text_size(px(14.))
         .line_height(px(18.))
         .child(c.clone())
@@ -1955,7 +1955,7 @@ pub fn text_runs(l: &Line, fg: Hsla, weight: FontWeight) -> Vec<gpui::TextRun> {
     let h = highlight(st);
     let w = h.font_weight.unwrap_or(weight);
     let italic = st.italic;
-    let base = if st.code { font("gg sans mono", w, italic) } else { font("gg sans", w, italic) };
+    let base = if st.code { font(crate::theme::MONO, w, italic) } else { font(crate::theme::FONT, w, italic) };
     let mut push = |len: usize, emoji: bool, out: &mut Vec<gpui::TextRun>| {
       if len == 0 {
         return;
@@ -2139,7 +2139,7 @@ impl gpui::Element for SelText {
     let layout = self.styled.layout().clone();
     let projection = handle.update_runs(&[gpui_base::TextSelectionRun::new(self.text.clone(), layout.clone(), bounds).with_document_order(self.order)], cx);
     let selected: Vec<std::ops::Range<usize>> = projection.ranges().iter().flatten().cloned().collect();
-    let color: Hsla = gpui::rgba(0x5865f259).into();
+    let color: Hsla = gpui::rgba(0xe8559b59).into();
     for r in &selected {
       let (Some(a), Some(b)) = (layout.position_for_index(r.start), layout.position_for_index(r.end)) else { continue };
       let lh = layout.line_height();

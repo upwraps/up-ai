@@ -1584,7 +1584,7 @@ impl UserSettings {
       .join("\n")
     };
     out.push(label("Diagnostics").mb(px(12.)).into_any_element());
-    out.push(div().p(px(12.)).rounded(px(8.)).bg(t::menu()).font_family("gg sans mono").text_size(px(13.)).line_height(px(20.)).text_color(t::text()).children(diag.lines().map(|l| div().child(l.to_string()))).into_any_element());
+    out.push(div().p(px(12.)).rounded(px(8.)).bg(t::menu()).font_family(crate::theme::MONO).text_size(px(13.)).line_height(px(20.)).text_color(t::text()).children(diag.lines().map(|l| div().child(l.to_string()))).into_any_element());
     out.push(
       div()
         .mt(px(12.))

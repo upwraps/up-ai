@@ -1,8 +1,8 @@
-//! AI panel: Claude Code (the local `claude` CLI, on his subscription) with V1's tools through
-//! V1 Client's MCP server, plus web search and fetch, and nothing else. A floating window over the
+//! AI panel: Claude Code (the local `claude` CLI, on your subscription) with the bot's tools and the
+//! up notes through up's ai's MCP server (app/up-mcp.mjs, built in), plus web search and fetch, and nothing else. A floating window over the
 //! app: drag it by its header, resize it from any edge; place, size, chat session, model and the
 //! moderation switch are remembered.
-//! Port of V1 Client's Claude panel (web/app.js toggleClaude / clSend, app/src/main.rs claude_ask).
+//! Based on V1 Client's Claude panel (web/app.js toggleClaude / clSend, app/src/main.rs claude_ask).
 
 use std::{
   collections::HashMap,
@@ -32,8 +32,11 @@ const MIN_W: f32 = 300.;
 const MIN_H: f32 = 260.;
 /// Keeps the app's own title bar (window buttons) reachable.
 const TOP: f32 = 36.;
-const MODELS: &[(&str, &str)] = &[("", "Default"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")];
-/// V1's moderation tools (each one waits for Allow in this panel); dropped when moderation is off.
+/// Haiku first: the panel is a quick note-taker and helper, and Haiku is fast and light on usage.
+const MODELS: &[(&str, &str)] = &[("haiku", "Haiku"), ("sonnet", "Sonnet"), ("opus", "Opus")];
+/// The MCP server, compiled in and written next to the panel's scratch folder on first use.
+const MCP_JS: &str = include_str!("../app/up-mcp.mjs");
+/// The bot's moderation tools (each one waits for Allow in this panel); dropped when moderation is off.
 const MOD_TOOLS: &[&str] = &["timeout_member", "kick_member", "ban_member", "unban_user", "delete_message", "purge_messages", "set_role", "set_nickname"];
 
 fn panel_bg() -> Hsla {
@@ -46,7 +49,7 @@ fn soft_bg() -> Hsla {
   rgba(0x97979f14).into()
 }
 fn spark() -> Hsla {
-  rgb(0xd4a8ff).into()
+  rgb(t::PINK).into()
 }
 
 // edges a drag moves (none = the whole window)
@@ -140,7 +143,7 @@ impl AiPanel {
     let chat = cx.new(|cx| AiChat::new(frame, store, window, cx));
     let win = crate::prefs::get_json("ai_win").unwrap_or(Value::Null);
     let f = |k: &str| win.get(k).and_then(|v| v.as_f64()).map(|v| v as f32);
-    if std::env::var("V1_AI_TEST").is_ok() {
+    if std::env::var("UP_AI_TEST").is_ok() {
       let me = cx.entity();
       window.defer(cx, move |window, cx| drag_bench(me, window, cx));
     }
@@ -150,7 +153,7 @@ impl AiPanel {
 
 impl AiChat {
   fn new(frame: WeakEntity<AiPanel>, store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-    let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).submit_on_enter(true).placeholder("Ask Claude, or tell it what to do as V1"));
+    let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).submit_on_enter(true).placeholder("Ask up's ai, or say \"todo: …\", \"bug: …\""));
     let mut subs = vec![];
     subs.push(cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
       InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
@@ -187,7 +190,7 @@ impl AiChat {
       run_id: 0,
       child: None,
       session: crate::prefs::get_json("ai_session").and_then(|v| v.as_str().map(String::from)).unwrap_or_default(),
-      model: crate::prefs::get_json("ai_model").and_then(|v| v.as_str().map(String::from)).unwrap_or_default(),
+      model: crate::prefs::get_json("ai_model").and_then(|v| v.as_str().map(String::from)).filter(|m| !m.is_empty()).unwrap_or_else(|| "haiku".into()),
       moderate: crate::prefs::get_bool("ai_moderate").unwrap_or(true),
       menu: false,
       was_open: true,
@@ -214,16 +217,15 @@ impl AiChat {
     };
     let now = chrono::Local::now().format("%d/%m/%Y, %H:%M:%S");
     format!(
-      "You are the Claude panel inside V1 Client, a Discord client that lets the owner of the bot \"{name}\" (user id {id}) use Discord as that bot. Use the v1 tools to read and act on Discord; everything you send goes out as the bot, publicly. Keep replies short and plain.\nOnly post, reply, react or DM when they ask you to; for questions, just answer. After you act, say what you did in one line. {moderation}\nThey are currently looking at {here}{server}. \"Here\" or \"this channel\" means that one. Time now: {now}.",
+      "You are up's ai, the assistant panel inside up's ai: a Discord client that lets the owner of the bot \"{name}\" (user id {id}) use Discord as that bot. Use the up tools to read and act on Discord; everything you send goes out as the bot, publicly. Keep replies short and plain.\nYou are also their note-taker: when they say something to remember (\"todo: …\", a bug, a fix, an idea, a note), file it with notes_add (one call per item) and say its id in one line; \"done T4\" / \"fixed B3\" means notes_done (a fix that names a bug: notes_add kind fix with closes). For \"what's on my todo?\" or \"open bugs?\" use notes_list. These are the same notes the Discord note-taker keeps.\nOnly post, reply, react or DM when they ask you to; for questions, just answer. After you act, say what you did in one line. {moderation}\nThey are currently looking at {here}{server}. \"Here\" or \"this channel\" means that one. Time now: {now}.",
       name = s.me_name,
       id = s.me,
     )
   }
 
   fn args(&self, prompt: String, context: String) -> Vec<String> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let mcp_path = std::env::var("V1_MCP").unwrap_or_else(|_| format!("{home}/dev/v1-client/app/v1-mcp.mjs"));
-    let mcp = json!({ "mcpServers": { "v1": { "command": "node", "args": [mcp_path], "env": { "V1_MCP_MOD": if self.moderate { "1" } else { "0" } } } } }).to_string();
+    let mcp_path = std::env::var("UP_MCP").unwrap_or_else(|_| mcp_script().to_string_lossy().into_owned());
+    let mcp = json!({ "mcpServers": { "up": { "command": "node", "args": [mcp_path], "env": { "UP_MCP_MOD": if self.moderate { "1" } else { "0" } } } } }).to_string();
     let mut a: Vec<String> = vec![
       "-p".into(),
       prompt,
@@ -237,7 +239,7 @@ impl AiChat {
       "--setting-sources".into(),
       "project".into(),
       "--allowedTools".into(),
-      "mcp__v1".into(),
+      "mcp__up".into(),
       "WebSearch".into(),
       "WebFetch".into(),
       "--disallowedTools".into(),
@@ -246,7 +248,7 @@ impl AiChat {
       a.push(x.into());
     }
     if !self.moderate {
-      a.extend(MOD_TOOLS.iter().map(|x| format!("mcp__v1__{x}")));
+      a.extend(MOD_TOOLS.iter().map(|x| format!("mcp__up__{x}")));
     }
     a.push("--append-system-prompt".into());
     a.push(context);
@@ -399,7 +401,7 @@ impl AiChat {
           if b["type"] != "tool_use" {
             continue;
           }
-          let name = b["name"].as_str().unwrap_or("").trim_start_matches("mcp__v1__").to_string();
+          let name = b["name"].as_str().unwrap_or("").trim_start_matches("mcp__up__").to_string();
           if name.starts_with("ToolSearch") || name.starts_with("ListMcpResources") || name.starts_with("ReadMcpResource") {
             continue;
           }
@@ -818,7 +820,7 @@ fn block_el(b: &Block, id: usize) -> AnyElement {
       .rounded(px(4.))
       .bg(t::code_bg())
       .text_color(t::strong())
-      .font_family("gg sans mono")
+      .font_family(crate::theme::MONO)
       .text_size(px(13.))
       .line_height(px(18.))
       .child(c.clone())
@@ -839,12 +841,18 @@ fn run_claude(args: Vec<String>) -> (mpsc::UnboundedReceiver<Ev>, Arc<Mutex<Opti
   let slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
   let slot2 = slot.clone();
   crate::api::rt().spawn_blocking(move || {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let dir = PathBuf::from(&home).join(".cache/v1-native/claude");
+    let dir = crate::paths::cache().join("claude");
     let _ = std::fs::create_dir_all(&dir);
-    let bin = PathBuf::from(&home).join(".local/bin/claude");
-    let bin = if bin.exists() { bin } else { PathBuf::from("claude") };
-    let mut child = match Command::new(bin).args(&args).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+    let local = crate::paths::home().join(".local").join("bin").join(if cfg!(windows) { "claude.exe" } else { "claude" });
+    let bin = if local.exists() { local } else { PathBuf::from("claude") };
+    let mut cmd = Command::new(bin);
+    cmd.args(&args).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+      use std::os::windows::process::CommandExt;
+      cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flashing up over the app
+    }
+    let mut child = match cmd.spawn() {
       Ok(c) => c,
       Err(e) => {
         let _ = tx.send(Ev::Fail(format!("Could not start Claude Code: {e}")));
@@ -937,7 +945,7 @@ impl Render for AiChat {
       .pr(px(6.))
       .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.start_drag(0, ev.position, cx)))
       .child(icon("spark", 16.).text_color(spark()).mr(px(6.)))
-      .child(div().text_size(px(16.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).text_color(t::strong()).child("Claude"))
+      .child(div().text_size(px(16.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).text_color(t::strong()).child("up's ai"))
       .child(div().flex_1().min_w_0().ml(px(8.)).truncate().text_size(px(13.)).text_color(t::text()).children(self.status.clone()))
       .child(hbtn("aiset", "gear", "Model and moderation").when(self.menu, |d| d.bg(t::active())).on_click(cx.listener(|this, _, _, cx| {
         this.menu = !this.menu;
@@ -1122,4 +1130,14 @@ pub fn drag_bench(panel: Entity<AiPanel>, window: &mut Window, cx: &mut App) {
     }
     std::process::exit(0);
   }).detach();
+}
+
+/// Write the built-in MCP server to the cache folder (only when it changed) and return its path.
+fn mcp_script() -> PathBuf {
+  let path = crate::paths::cache().join("up-mcp.mjs");
+  if std::fs::read_to_string(&path).ok().as_deref() != Some(MCP_JS) {
+    let _ = std::fs::create_dir_all(crate::paths::cache());
+    let _ = std::fs::write(&path, MCP_JS);
+  }
+  path
 }

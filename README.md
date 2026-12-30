@@ -1,51 +1,56 @@
-# V1 Client
+# up's ai
 
-**Experimental, designed to be adopted with an AI agent.** Expect to read the code and adapt it to your bot; an agent like Claude Code is the intended way to do that.
+A desktop app that lets a bot's owner use Discord **as the bot**, with an AI note-taker built in. Runs on **Windows** (and Linux), drawn on the GPU with GPUI: no browser engine. It uses the bot's normal token through the bot's own process, so there's no self-botting and no user token anywhere.
 
-A native Discord client that lets a bot's owner use Discord *as the bot*. Written in Rust and drawn on the GPU with GPUI (gpui-fast): no browser engine. It uses the bot's normal token, so there's no self-botting and no user token anywhere.
-
-The earlier WebKit (Tauri) version is in this repo's history, up to commit `87c6309`.
+Based on [V1 Client](https://github.com/PointOfPressure/v1-client) by PointOfPressure (AGPL-3.0). See [What's changed](#whats-changed-from-v1-client).
 
 ## What's in it
 
-- **Chat:** servers, channels, threads and DMs, replies, inline markdown, embeds, reactions, mention and `:emoji:` autocomplete, text selection, image viewer, GIF / sticker / emoji picker, message logger, translate.
-- **Looks like Discord:** the Onyx theme, Discord's sizes, profile popouts, and gg sans and Discord's icons if you supply them.
-- **Voice:** native Opus with RNNoise, push-to-talk, a call view, and a soundboard that plays files from `~/Soundboard`.
-- **Settings:** user settings and server settings.
-- **AI panel:** Claude Code with only the bot's tools (plus web search and fetch).
+- **Chat:** servers, channels, threads, forums and DMs, replies, markdown, embeds, reactions, mention and `:emoji:` autocomplete, image viewer, GIF / sticker / emoji picker, message logger, translate.
+- **Settings:** user settings and server settings (roles, channels, invites, bans…), done as the bot.
+- **up's ai panel:** Claude Code (on Haiku by default) with the bot's tools plus your notes: say "todo: …", "bug: …", "fixed B3", "what's on my todo?". It shares the same notes as the Discord note-taker, and bugs get a post in the #bugs forum automatically.
+- **Voice:** optional, off by default (build with `--features voice`; needs CMake).
 
 ## How it fits together
 
 ```
-your discord.js bot process ──► server/client-api.js  (required inside the bot: one login)
-        │                         HTTP + WebSocket on :7380, private network only, long random key
-        ▼
-   DiscordGPUIBotClient (this repo's root crate, Linux)
-        └─ AI panel ──► Claude Code ──► app/v1-mcp.mjs ──► the same API
+your discord.js bot process ──► server/client-api.js   (one bot login; HTTP + WebSocket on 127.0.0.1:7380, long random key)
+        ▲
+        │  up-ai.exe (this repo)
+        └─ up's ai panel ──► Claude Code ──► app/up-mcp.mjs ──► the same API + the notes folder
 ```
 
-## Setup (outline: adapt it to your bot)
+## Setup
 
-1. **Bot side.** Copy `server/client-api.js` next to your bot and wire it in:
+1. **Bot side.** Copy `server/client-api.js` next to your discord.js bot (as `client-api.cjs` if your bot is an ES module) and wire it in before login:
    ```js
-   const clientApi = require('./client-api.js');
-   clientApi.setup(client.on.bind(client), client, { sessions, ensureSession, followVoice, dropSession, db });
-   clientApi.start(); // before client.login()
+   const clientApi = require('./client-api.cjs');
+   clientApi.setup(client.on.bind(client), client, {
+     sessions: new Map(), ensureSession: () => null, followVoice: async () => {}, dropSession: () => {},
+     db,                    // optional: a SQLite handle (better-sqlite3 / bun:sqlite) for message search
+     onPresence: (p) => {}, // optional: take over the bot's status line yourself
+   });
+   client.on('interactionCreate', (i) => clientApi.handle(i));
+   clientApi.start();
    ```
-   The hooks are for bots that already do voice (`sessions` = your per-guild voice sessions, `followVoice`, etc.) and for message search (`db` = a SQLite handle with a `seen` table). Without them, pass simple stubs. Guard your own voice code with `clientApi.owns(guildId)` so the client can take the voice connection.
-   Intents used: Guilds, GuildMessages, MessageContent, GuildMembers, GuildPresences, GuildVoiceStates, GuildMessageReactions, GuildMessageTyping, GuildMessagePolls, DirectMessages (+ Reactions, Typing, Polls). Needs `@discordjs/voice`, `ws`, and `ffmpeg` on the PATH.
-   A key is created at `.secrets/client-key` on first start. Set `GUILD_ID` for the home server.
-2. **Client.** On the machine you use, put the key in `~/.config/v1-client/key` and the bot's address in `~/.config/v1-client/api` (e.g. `http://192.168.1.50:7380`), or set `V1_KEY` and `V1_API`. Then:
+   Needs `ws`. Intents used: Guilds, GuildMessages, MessageContent, GuildMembers, GuildPresences, GuildVoiceStates, GuildMessageReactions, GuildMessageTyping, GuildMessagePolls, DirectMessages (+ Reactions, Typing, Polls). A key is created at `.secrets/client-key` on first start. Set `GUILD_ID` for the home server.
+2. **App.** Put the key in `%APPDATA%\up-ai\config\key` (Linux: `~/.config/up-ai/key`). The bot's address defaults to this PC (`http://127.0.0.1:7380`); for another machine put it in `config\api`, or set `UP_KEY` / `UP_API`. Then:
    ```sh
    cargo build --release
-   ./target/release/DiscordGPUIBotClient
+   target/release/up-ai
    ```
-3. **Over a VPN such as Tailscale.** Only private LAN addresses may connect by default. Set `CLIENT_API_ALLOW` (a regex) in the bot's environment. It is checked against both ends of the connection, so it must match the client's address *and* the bot machine's own.
-4. **Optional.**
-   - AI panel: install and log in to Claude Code, and set `V1_MCP` to the full path of `app/v1-mcp.mjs` (default: `~/dev/v1-client/app/v1-mcp.mjs`).
-   - Font: put gg sans as .ttf or .otf files in `~/.local/share/v1-native/fonts`.
-   - Icons: `python3 tools/discord-icons.py <a Discord web client .js file> ~/.local/share/v1-native/icons/discord`. Some buttons have no icon without these.
+3. **Another machine / VPN.** The API listens on this PC only. Set `CLIENT_API_HOST=0.0.0.0` in the bot's environment to open it to your LAN, and `CLIENT_API_ALLOW` (a regex checked against both ends) for a VPN such as Tailscale.
+4. **AI panel.** Install and log in to Claude Code and Node.js. The MCP server is built into the app. Notes live in `~/discord-ai/notes` (or set `UP_NOTES`, or `config\notes`).
+
+## What's changed from V1 Client
+
+- **Windows:** builds and runs on Windows; files live under `%APPDATA%\up-ai`; no console window; the .exe has its own icon.
+- **Voice is optional** (`--features voice`), so the default build needs no CMake/Opus and the bot side doesn't need `@discordjs/voice`.
+- **The API listens on 127.0.0.1** by default (V1 Client opened it to the LAN) and accepts this PC.
+- **up's ai panel:** Haiku by default, note tools (todos, bugs, fixes, ideas, notes) shared with the Discord note-taker, MCP server compiled in.
+- **Own look:** pink accent, system fonts (Segoe UI on Windows). It no longer loads Discord's own font or icons from disk.
+- **Lighter:** half the decoded-image cache (48 MB), fewer GIF frames and cached chats, fewer network threads.
 
 ## Licence
 
-AGPL-3.0. `vendor/gpui-fast-wgpu` is a patched copy under its own licence (see its LICENSE). Discord's font is not included.
+AGPL-3.0-or-later, like V1 Client (see LICENSE). If you share this app or run it for others, you must share its source too. `vendor/gpui-fast-wgpu` is a patched copy under its own licence (see its LICENSE).

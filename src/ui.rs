@@ -90,9 +90,9 @@ pub fn status_color(s: Status) -> Hsla {
 /// DejaVu's outline emoji for some characters).
 pub fn ui_font() -> gpui::Font {
   gpui::Font {
-    family: "gg sans".into(),
+    family: crate::theme::FONT.into(),
     features: Default::default(),
-    fallbacks: Some(gpui::FontFallbacks::from_fonts(vec!["Apple Color Emoji".into(), "Noto Color Emoji".into()])),
+    fallbacks: Some(gpui::FontFallbacks::from_fonts(vec!["Segoe UI Emoji".into(), "Apple Color Emoji".into(), "Noto Color Emoji".into()])),
     weight: FontWeight::NORMAL,
     style: gpui::FontStyle::Normal,
   }
@@ -2081,7 +2081,7 @@ impl Render for Composer {
         .outline(t::line_faint())
         .pl(px(15.))
         .child(div().ml(px(-6.)).mr(px(10.)).child(btn("cplus", "plus").on_click(cx.listener(|this, _, window, cx| this.pick_files(window, cx)))))
-        .child(div().flex_1().min_w(px(120.)).font_family("gg sans").text_size(px(16.)).line_height(px(22.)).text_color(t::text()).child(Input::new(&self.input).appearance(false)))
+        .child(div().flex_1().min_w(px(120.)).font_family(crate::theme::FONT).text_size(px(16.)).line_height(px(22.)).text_color(t::text()).child(Input::new(&self.input).appearance(false)))
         .child(if narrow { div().flex().items_center().gap(px(8.)).mr(px(6.)).child(btn("cemoji", "smile").on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| { let at = gpui::point(ev.position.x - px(498.), ev.position.y - px(452.)); this.store.update(cx, |s, cx| s.open_picker(at, crate::store::PickFor::Composer, cx)); cx.stop_propagation(); }))) } else if mid { div().flex().items_center().gap(px(8.)).mr(px(6.)).child(btn("cgif", "gif").on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| { let at = gpui::point(ev.position.x - px(498.), ev.position.y - px(452.)); this.store.update(cx, |s, cx| s.open_picker_on(at, crate::store::PickFor::Composer, 0, cx)); cx.stop_propagation(); }))).child(btn("cstick", "sticker").on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| { let at = gpui::point(ev.position.x - px(498.), ev.position.y - px(452.)); this.store.update(cx, |s, cx| s.open_picker_on(at, crate::store::PickFor::Composer, 1, cx)); cx.stop_propagation(); }))).child(btn("cemoji", "smile").on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| { let at = gpui::point(ev.position.x - px(498.), ev.position.y - px(452.)); this.store.update(cx, |s, cx| s.open_picker(at, crate::store::PickFor::Composer, cx)); cx.stop_propagation(); }))) } else { div().flex().items_center().gap(px(8.)).mr(px(6.)).child(btn("csched", "clock")).child(btn("csilent", "bellOff").relative().child(div().absolute().inset_0().flex().items_center().justify_center().child(icon("slash", 20.).text_color(t::bad())))).child(btn("ctrans", "translate")).child(btn("cgif", "gif").on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| { let at = gpui::point(ev.position.x - px(498.), ev.position.y - px(452.)); this.store.update(cx, |s, cx| s.open_picker_on(at, crate::store::PickFor::Composer, 0, cx)); cx.stop_propagation(); }))).child(btn("cstick", "sticker").on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| { let at = gpui::point(ev.position.x - px(498.), ev.position.y - px(452.)); this.store.update(cx, |s, cx| s.open_picker_on(at, crate::store::PickFor::Composer, 1, cx)); cx.stop_propagation(); }))).child(btn("cemoji", "smile").on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| { let at = gpui::point(ev.position.x - px(498.), ev.position.y - px(452.)); this.store.update(cx, |s, cx| s.open_picker(at, crate::store::PickFor::Composer, cx)); cx.stop_propagation(); }))) }),
     )
   }
@@ -2132,8 +2132,8 @@ impl Root {
     let call = cx.new(|cx| crate::call::Call::new(store.clone(), cx));
     // made up front (drawn only when open) so V1's approve requests reach it even before first use
     let ai = Some(cx.new(|cx| crate::ai::AiPanel::new(store.clone(), window, cx)));
-    // debug: V1_OPEN=<channel id> opens that channel on start (lets a call view be checked without joining)
-    if let Some(c) = std::env::var("V1_OPEN").ok().and_then(|v| v.parse::<u64>().ok()) {
+    // debug: UP_OPEN=<channel id> opens that channel on start (lets a call view be checked without joining)
+    if let Some(c) = std::env::var("UP_OPEN").ok().and_then(|v| v.parse::<u64>().ok()) {
       store.update(cx, |s, cx| s.open_channel(c, cx));
     }
     let profile = cx.new(|cx| crate::profile::ProfileCard::new(store.clone(), cx));
@@ -2158,7 +2158,7 @@ impl Root {
     });
     let gid = store.read(cx).gid;
     store.update(cx, |s, cx| s.open_guild(gid, cx));
-    if std::env::var("V1_BENCH").is_ok() {
+    if std::env::var("UP_BENCH").is_ok() {
       crate::bench::run(store.clone(), window, cx);
     }
     Root { store, bar, rail, side, panel, members, composer, profile, call, settings: None, user_settings: None, modal_inputs: vec![], modal_choice: 0, modal_key: 0, modal_subs: vec![], popout_at: gpui::Point::default(), lb_key: String::new(), lb_zoom: 1., lb_pan: gpui::Point::default(), lb_drag: None, lb_down: None, lb_focus: cx.focus_handle(), picker: None, ai, notice: None, _sub }
@@ -2711,7 +2711,7 @@ impl Render for Root {
             .child({
               let st = self.store.clone();
               let on = self.store.read(cx).ai_open;
-              tb("hai", "discord/SparklesIcon", on, "Ask Claude").on_click(move |_, _, cx| st.update(cx, |s, cx| s.toggle_ai(cx)))
+              tb("hai", "discord/SparklesIcon", on, "Ask up's ai").on_click(move |_, _, cx| st.update(cx, |s, cx| s.toggle_ai(cx)))
             }),
         );
       }

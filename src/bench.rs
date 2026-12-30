@@ -1,4 +1,4 @@
-//! `V1_BENCH=1`: switch through channels by itself and print how long each switch takes to
+//! `UP_BENCH=1`: switch through channels by itself and print how long each switch takes to
 //! reach the screen (click → the frame after the new channel is drawn), plus memory.
 
 use std::time::{Duration, Instant};

@@ -1,12 +1,21 @@
 #!/usr/bin/env node
-// MCP server (stdio, newline-delimited JSON-RPC) that lets Claude Code act through V1 Client's API on the Pi.
-// Moderation tools only exist when V1_MCP_MOD=1 (the "Let Claude moderate" switch).
+// up's ai MCP server (stdio, newline-delimited JSON-RPC): lets Claude act through the bot helper's API,
+// and keep the up notes (todos, bugs, fixes, ideas, notes) shared with the Discord note-taker.
+// Based on the bot Client's v1-mcp.mjs (AGPL-3.0).
 import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
 
-const API = process.env.V1_API || (() => { try { return fs.readFileSync(`${process.env.HOME}/.config/v1-client/api`, 'utf8').trim(); } catch { return 'http://127.0.0.1:7380'; } })();
-const KEY = fs.readFileSync(`${process.env.HOME}/.config/v1-client/key`, 'utf8').trim();
-const MOD = true; // destructive tools are always offered, and each one waits for a click in V1 Client
-// ask the owner first: V1 shows an Allow / Deny card in the client; nothing runs without Allow (2 min timeout = deny)
+const CONFIG = process.platform === 'win32'
+  ? path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'up-ai', 'config')
+  : path.join(os.homedir(), '.config', 'up-ai');
+const cfg = (n) => { try { return fs.readFileSync(path.join(CONFIG, n), 'utf8').trim(); } catch { return ''; } };
+const API = process.env.UP_API || cfg('api') || 'http://127.0.0.1:7380';
+const KEY = process.env.UP_KEY || cfg('key');
+// the notes folder the Discord note-taker uses (C:\Users\<you>\discord-ai\notes), or UP_NOTES / config\notes
+const NOTES = process.env.UP_NOTES || cfg('notes') || path.join(os.homedir(), 'discord-ai', 'notes');
+const MOD = true; // destructive tools are always offered, and each one waits for a click in up's ai
+// ask the owner first: the bot shows an Allow / Deny card in the client; nothing runs without Allow (2 min timeout = deny)
 async function approve(tool, text) {
   const r = await api('POST', '/approve', { tool, text });
   if (!r.ok) throw new Error('The owner did not approve this (denied, or no answer within 2 minutes). Do not retry unless they ask again.');
@@ -27,27 +36,27 @@ const slim = (m) => ({ id: m.id, channel: m.channelId, author: `${m.author.name}
 const S = (props, req = []) => ({ type: 'object', properties: props, required: req, additionalProperties: false });
 const str = (d) => ({ type: 'string', description: d });
 const TOOLS = [
-  ['list_servers', 'Servers V1 is in, with their text and voice channels (ids, names, who is in each voice channel).', S({}), async () => {
+  ['list_servers', 'Servers the bot is in, with their text and voice channels (ids, names, who is in each voice channel).', S({}), async () => {
     const s = await api('GET', '/state');
     return s.guilds.map((g) => ({ id: g.id, name: g.name, members: g.total, online: g.online,
       channels: g.channels.filter((c) => c.type !== 4).map((c) => `${c.type === 2 || c.type === 13 ? 'voice' : c.thread ? 'thread' : 'text'} #${c.name} (${c.id})${(g.voice[c.id] || []).length ? ' in voice: ' + g.voice[c.id].map((m) => m.name).join(', ') : ''}`) }));
   }],
   ['read_messages', 'Read recent messages in a channel, DM or thread (newest last). Use before to page back.', S({ channel_id: str('channel id'), limit: { type: 'integer', description: '1-100, default 30' }, before: str('message id to read before') }, ['channel_id']),
     async (a) => (await api('GET', `/channels/${a.channel_id}/messages?limit=${Math.min(100, a.limit || 30)}${a.before ? '&before=' + a.before : ''}`)).messages.map(slim)],
-  ['search_messages', "Search V1's saved history of a server's messages (bots can't use Discord search).", S({ guild_id: str('server id'), query: str('text to find') }, ['guild_id', 'query']),
+  ['search_messages', "Search the bot's saved history of a server's messages (bots can't use Discord search).", S({ guild_id: str('server id'), query: str('text to find') }, ['guild_id', 'query']),
     async (a) => (await api('GET', `/search?guild=${a.guild_id}&q=${encodeURIComponent(a.query)}`)).results.map((r) => ({ id: r.id, channel: `#${r.channel} (${r.channelId})`, author: r.author.name, at: new Date(r.ts).toISOString(), content: r.content }))],
   ['find_members', 'List or search members of a server: name, username, id, status, roles group, activity.', S({ guild_id: str('server id'), query: str('optional name filter') }, ['guild_id']), async (a) => {
     const r = await api('GET', `/guilds/${a.guild_id}/members`); const q = (a.query || '').toLowerCase();
     return r.members.filter((m) => !q || m.name.toLowerCase().includes(q) || m.username.toLowerCase().includes(q)).slice(0, 60).map((m) => ({ id: m.id, name: m.name, username: m.username, status: m.status, activity: m.activity || m.custom || undefined, bot: m.bot || undefined }));
   }],
   ['user_profile', 'Profile of a user: roles, join date, status.', S({ user_id: str('user id'), guild_id: str('optional server id') }, ['user_id']), async (a) => api('GET', `/users/${a.user_id}${a.guild_id ? '?guild=' + a.guild_id : ''}`)],
-  ['send_message', 'Send a message as V1. Optionally reply to a message. Mentions: <@user_id>, <#channel_id>.', S({ channel_id: str('channel or DM id'), content: str('message text, up to 2000 chars'), reply_to: str('optional message id to reply to') }, ['channel_id', 'content']),
+  ['send_message', 'Send a message as the bot. Optionally reply to a message. Mentions: <@user_id>, <#channel_id>.', S({ channel_id: str('channel or DM id'), content: str('message text, up to 2000 chars'), reply_to: str('optional message id to reply to') }, ['channel_id', 'content']),
     async (a) => { const r = await api('POST', `/channels/${a.channel_id}/messages`, { nonce: nonce(), content: a.content, replyTo: a.reply_to, ping: true }); return { sent: r.m.id }; }],
-  ['react', 'Add a reaction as V1 (a unicode emoji, or name:id for a custom one).', S({ channel_id: str('channel id'), message_id: str('message id'), emoji: str('emoji') }, ['channel_id', 'message_id', 'emoji']),
+  ['react', 'Add a reaction as the bot (a unicode emoji, or name:id for a custom one).', S({ channel_id: str('channel id'), message_id: str('message id'), emoji: str('emoji') }, ['channel_id', 'message_id', 'emoji']),
     async (a) => { await api('PUT', `/channels/${a.channel_id}/messages/${a.message_id}/reactions/${encodeURIComponent(a.emoji)}`); return 'ok'; }],
-  ['edit_own_message', "Edit one of V1's own messages.", S({ channel_id: str('channel id'), message_id: str('message id'), content: str('new text') }, ['channel_id', 'message_id', 'content']),
+  ['edit_own_message', "Edit one of the bot's own messages.", S({ channel_id: str('channel id'), message_id: str('message id'), content: str('new text') }, ['channel_id', 'message_id', 'content']),
     async (a) => { await api('PATCH', `/channels/${a.channel_id}/messages/${a.message_id}`, { content: a.content }); return 'ok'; }],
-  ['open_dm', 'Open (or find) V1\'s DM channel with a user; returns the channel id to send to.', S({ user_id: str('user id') }, ['user_id']), async (a) => ({ channel_id: (await api('POST', '/dms', { userId: a.user_id })).dm.id })],
+  ['open_dm', 'Open (or find) the bot\'s DM channel with a user; returns the channel id to send to.', S({ user_id: str('user id') }, ['user_id']), async (a) => ({ channel_id: (await api('POST', '/dms', { userId: a.user_id })).dm.id })],
 ];
 if (MOD) TOOLS.push(
   ['timeout_member', 'Time out a member. The owner must approve in the client first.', S({ guild_id: str('server id'), user_id: str('user id'), minutes: { type: 'integer', description: '1-40320; 0 removes the timeout' }, reason: str('reason') }, ['guild_id', 'user_id', 'minutes']),
@@ -68,6 +77,50 @@ if (MOD) TOOLS.push(
     async (a) => { await approve('nick', `Rename ${await name(a.guild_id, a.user_id)} to “${a.nickname || '(reset)'}”`); await api('POST', `/guilds/${a.guild_id}/members/${a.user_id}/nick`, { nick: a.nickname }); return 'done'; }],
 );
 
+// ---------------------------------------------------------------- up notes (same files and format as the Discord note-taker)
+const KINDS = { todo: ['todo.md', 'T', true], bug: ['bugs.md', 'B', true], fix: ['fixes.md', 'F', false], idea: ['ideas.md', 'I', false], note: ['notes.md', 'N', false] };
+const noteFile = (k) => path.join(NOTES, KINDS[k][0]);
+const readLines = (k) => { try { return fs.readFileSync(noteFile(k), 'utf8').split(/\r?\n/); } catch { return [`# ${KINDS[k][0].replace('.md', '')}`, '']; } };
+const today = () => new Date().toISOString().slice(0, 10);
+function nextId(k) {
+  const [, letter] = KINDS[k]; let n = 0;
+  for (const l of readLines(k)) { const m = l.match(new RegExp(`\\b${letter}(\\d+)\\b`)); if (m) n = Math.max(n, Number(m[1])); }
+  return `${letter}${n + 1}`;
+}
+function writeStatus() {
+  const open = (k) => readLines(k).filter((l) => l.startsWith('- [ ]')).length;
+  const t = open('todo'), b = open('bug');
+  const line = t || b ? [t && `📋 ${t} todo`, b && `🐛 ${b} bug${b === 1 ? '' : 's'}`].filter(Boolean).join(' · ') : '✨ All clear';
+  try { fs.writeFileSync(path.join(NOTES, '..', 'status.txt'), line + '\n'); } catch { /* no status line */ }
+}
+TOOLS.push(
+  ['notes_list', "List the owner's up notes of one kind (todo, bug, fix, idea, note), or all. Open todos/bugs are '- [ ]', done are '- [x]'.", S({ kind: { type: 'string', enum: ['todo', 'bug', 'fix', 'idea', 'note', 'all'] }, open_only: { type: 'boolean', description: 'only open todos/bugs' } }, ['kind']),
+    async (a) => {
+      const ks = a.kind === 'all' ? Object.keys(KINDS) : [a.kind];
+      return Object.fromEntries(ks.map((k) => [k, readLines(k).filter((l) => l.startsWith('- ') && (!a.open_only || l.startsWith('- [ ]')))]));
+    }],
+  ['notes_add', 'File a new todo, bug, fix, idea or note for the owner. Bugs automatically get a post in the #bugs forum.', S({ kind: { type: 'string', enum: ['todo', 'bug', 'fix', 'idea', 'note'] }, text: str('short description, one line'), closes: str('for a fix: the bug id it fixes, e.g. B3') }, ['kind', 'text']),
+    async (a) => {
+      const k = a.kind, id = nextId(k), text = String(a.text).replace(/\s+/g, ' ').trim().slice(0, 300);
+      const line = KINDS[k][2] ? `- [ ] ${id} · ${today()} · ${text}` : `- ${id} · ${today()} · ${a.closes ? `fixes ${a.closes} · ` : ''}${text}`;
+      fs.mkdirSync(NOTES, { recursive: true });
+      const lines = readLines(k); while (lines.length && lines[lines.length - 1] === '') lines.pop();
+      fs.writeFileSync(noteFile(k), [...lines, line, ''].join('\n'));
+      if (k === 'fix' && a.closes) markDone(String(a.closes).toUpperCase());
+      writeStatus();
+      return `filed ${id}: ${line}`;
+    }],
+  ['notes_done', 'Mark a todo or bug done by its id (e.g. T4 or B3). A done bug gets the ✅ Fixed tag in #bugs.', S({ id: str('T4, B3, …') }, ['id']),
+    async (a) => { const r = markDone(String(a.id).toUpperCase()); writeStatus(); return r; }],
+);
+function markDone(id) {
+  const k = id.startsWith('T') ? 'todo' : id.startsWith('B') ? 'bug' : null;
+  if (!k) return `${id} isn't a todo or bug`;
+  const lines = readLines(k); const i = lines.findIndex((l) => new RegExp(`^- \\[ \\] ${id} `).test(l));
+  if (i < 0) return `no open ${id}`;
+  lines[i] = lines[i].replace('- [ ]', '- [x]'); fs.writeFileSync(noteFile(k), lines.join('\n'));
+  return `${id} marked done`;
+}
 
 const out = (msg) => process.stdout.write(JSON.stringify(msg) + '\n');
 let buf = '';
@@ -81,7 +134,7 @@ process.stdin.on('data', (d) => {
   }
 });
 async function handle(m) {
-  if (m.method === 'initialize') return out({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: m.params?.protocolVersion || '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'v1', version: '1.0.0' } } });
+  if (m.method === 'initialize') return out({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: m.params?.protocolVersion || '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'up', version: '1.0.0' } } });
   if (m.method === 'tools/list') return out({ jsonrpc: '2.0', id: m.id, result: { tools: TOOLS.map(([name, description, inputSchema]) => ({ name, description, inputSchema })) } });
   if (m.method === 'tools/call') {
     const t = TOOLS.find((x) => x[0] === m.params.name);

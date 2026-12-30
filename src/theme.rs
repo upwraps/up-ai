@@ -1,4 +1,11 @@
-//! Discord's Onyx theme (`theme-midnight`), resolved from Discord's own CSS (see docs/discord-metrics.md).
+//! up's ai theme: dark surfaces (from V1 Client's Onyx theme) with up's pink accent.
+
+/// Interface font: Segoe UI on Windows, the system sans elsewhere.
+pub const FONT: &str = if cfg!(windows) { "Segoe UI" } else { "Noto Sans" };
+/// Code font.
+pub const MONO: &str = if cfg!(windows) { "Cascadia Mono" } else { "DejaVu Sans Mono" };
+/// up's pink (the spark logo).
+pub const PINK: u32 = 0xe8559b;
 
 use gpui::{Hsla, rgb, rgba};
 
@@ -28,17 +35,17 @@ pub fn line_strong() -> Hsla { rgba(0x97979f33).into() } // .2
 pub fn line_faint() -> Hsla { rgba(0x97979f0a).into() } // .039
 
 // accents
-pub fn link() -> Hsla { rgb(0x2781e7).into() }
-pub fn accent() -> Hsla { rgb(0x5865f2).into() }
-pub fn accent_soft() -> Hsla { rgba(0x5865f23d).into() } // mention / my-reaction bg (.239)
-pub fn code_bg() -> Hsla { rgba(0x5865f214).into() } // inline / block code bg (.078)
-pub fn mention_fg() -> Hsla { rgb(0x8ca0fd).into() }
+pub fn link() -> Hsla { rgb(0x5aa9ff).into() }
+pub fn accent() -> Hsla { rgb(PINK).into() }
+pub fn accent_soft() -> Hsla { rgba(0xe8559b3d).into() } // mention / my-reaction bg (.239)
+pub fn code_bg() -> Hsla { rgba(0xe8559b14).into() } // inline / block code bg (.078)
+pub fn mention_fg() -> Hsla { rgb(0xf49ac4).into() }
 pub fn mention_bg() -> Hsla { rgba(0xf8a30014).into() } // message that mentions me (.078)
 pub fn mention_bar() -> Hsla { rgb(0xea9800).into() }
 pub fn quote_bar() -> Hsla { rgb(0x383940).into() } // spine-default
 pub fn spine() -> Hsla { rgb(0x383940).into() }
 pub fn badge() -> Hsla { rgb(0xd22d39).into() } // notification red
-pub fn my_count() -> Hsla { rgb(0xb9c8ff).into() }
+pub fn my_count() -> Hsla { rgb(0xffc2de).into() }
 pub fn spoiler() -> Hsla { rgb(0x666770).into() }
 
 // status (Discord sets these from JS)

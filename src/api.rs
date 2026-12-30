@@ -1,7 +1,7 @@
-//! Talking to V1: REST for loads and actions, one WebSocket for live events.
+//! Talking to the bot helper: REST for loads and actions, one WebSocket for live events.
 //! All network work runs on a tokio runtime; GPUI tasks just await the JoinHandles.
 
-use std::{path::PathBuf, sync::OnceLock, time::Duration};
+use std::{sync::OnceLock, time::Duration};
 
 use anyhow::{Context as _, Result, anyhow};
 use futures_util::StreamExt;
@@ -12,7 +12,7 @@ use tokio::{runtime::Runtime, sync::mpsc};
 static RT: OnceLock<Runtime> = OnceLock::new();
 
 pub fn rt() -> &'static Runtime {
-  RT.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().thread_name("v1-net").build().expect("tokio"))
+  RT.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().thread_name("up-net").build().expect("tokio"))
 }
 
 #[derive(Clone)]
@@ -23,15 +23,14 @@ pub struct Api {
 }
 
 fn cfg(name: &str) -> Option<String> {
-  let home = std::env::var("HOME").ok()?;
-  std::fs::read_to_string(PathBuf::from(home).join(".config/v1-client").join(name)).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+  crate::paths::config_value(name)
 }
 
 impl Api {
-  /// Same config the WebKit client uses: ~/.config/v1-client/{api,key}, or V1_API / V1_KEY.
+  /// The bot helper's address and key: <config dir>/{api,key}, or UP_API / UP_KEY. The address defaults to this PC.
   pub fn from_config() -> Result<Self> {
-    let base = std::env::var("V1_API").ok().or_else(|| cfg("api")).context("no V1 address (~/.config/v1-client/api)")?;
-    let key = std::env::var("V1_KEY").ok().or_else(|| cfg("key")).context("no V1 key (~/.config/v1-client/key)")?;
+    let base = std::env::var("UP_API").ok().or_else(|| cfg("api")).unwrap_or_else(|| "http://127.0.0.1:7380".into());
+    let key = std::env::var("UP_KEY").ok().or_else(|| cfg("key")).context("No key for your bot helper yet.")?;
     let http = reqwest::Client::builder().pool_idle_timeout(Duration::from_secs(90)).tcp_nodelay(true).timeout(Duration::from_secs(30)).build()?;
     Ok(Api { base: base.trim_end_matches('/').to_string(), key, http })
   }

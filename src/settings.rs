@@ -2161,9 +2161,9 @@ impl ServerSettings {
                   .child(div().truncate().text_size(px(12.)).line_height(px(16.)).text_color(t::subtle()).child(format!("#{}", v.channel.clone().unwrap_or_default()))),
               ),
           )
-          .child(div().w(px(150.)).flex_none().truncate().font_family("gg sans mono").text_size(px(14.)).text_color(t::text()).child(v.code.clone()))
-          .child(div().w(px(70.)).flex_none().font_family("gg sans mono").text_size(px(14.)).text_color(t::text()).child(if v.max > 0 { format!("{}/{}", v.uses, v.max) } else { v.uses.to_string() }))
-          .child(div().w(px(120.)).flex_none().font_family("gg sans mono").text_size(px(14.)).text_color(t::text()).child(left(v.expires)))
+          .child(div().w(px(150.)).flex_none().truncate().font_family(crate::theme::MONO).text_size(px(14.)).text_color(t::text()).child(v.code.clone()))
+          .child(div().w(px(70.)).flex_none().font_family(crate::theme::MONO).text_size(px(14.)).text_color(t::text()).child(if v.max > 0 { format!("{}/{}", v.uses, v.max) } else { v.uses.to_string() }))
+          .child(div().w(px(120.)).flex_none().font_family(crate::theme::MONO).text_size(px(14.)).text_color(t::text()).child(left(v.expires)))
           .child(row_x(("inv-x", i), "Revoke").on_click(cx.listener(move |this, _, window, cx| {
             this.ask("Revoke Invite", format!("Revoke the invite discord.gg/{code}? Anyone with this link won't be able to join with it."), "Revoke", Act::RevokeInvite(code.clone()), window, cx)
           })))
