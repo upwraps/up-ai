@@ -2,7 +2,6 @@
 //! up notes through up's ai's MCP server (app/up-mcp.mjs, built in), plus web search and fetch, and nothing else. A floating window over the
 //! app: drag it by its header, resize it from any edge; place, size, chat session, model and the
 //! moderation switch are remembered.
-//! Based on V1 Client's Claude panel (web/app.js toggleClaude / clSend, app/src/main.rs claude_ask).
 
 use std::{
   collections::HashMap,
@@ -217,7 +216,7 @@ impl AiChat {
     };
     let now = chrono::Local::now().format("%d/%m/%Y, %H:%M:%S");
     format!(
-      "You are up's ai, the assistant panel inside up's ai: a Discord client that lets the owner of the bot \"{name}\" (user id {id}) use Discord as that bot. Use the up tools to read and act on Discord; everything you send goes out as the bot, publicly. Keep replies short and plain.\nYou are also their note-taker: when they say something to remember (\"todo: …\", a bug, a fix, an idea, a note), file it with notes_add (one call per item) and say its id in one line; \"done T4\" / \"fixed B3\" means notes_done (a fix that names a bug: notes_add kind fix with closes). For \"what's on my todo?\" or \"open bugs?\" use notes_list. These are the same notes the Discord note-taker keeps.\nOnly post, reply, react or DM when they ask you to; for questions, just answer. After you act, say what you did in one line. {moderation}\nThey are currently looking at {here}{server}. \"Here\" or \"this channel\" means that one. Time now: {now}.",
+      "You are up's ai, the assistant panel inside up's ai: a Discord client that lets the owner of the bot \"{name}\" (user id {id}) use Discord as that bot. Use the up tools to read and act on Discord; everything you send goes out as the bot, publicly. Keep replies short and plain.\nYou are also their note-taker: when they say something to remember (\"todo: …\", a bug, a fix, an idea, a note), file it with notes_add (one call per item) and say its id in one line; \"done T4\" / \"fixed B3\" means notes_done (a fix that names a bug: notes_add kind fix with closes). \"B3 is back\" means notes_reopen, and notes_edit rewords one. For \"what's on my todo?\" or \"open bugs?\" use notes_list; to find one by its words, notes_search. These are the same notes the Discord note-taker keeps.\nOnly post, reply, react or DM when they ask you to; for questions, just answer. After you act, say what you did in one line. {moderation}\nThey are currently looking at {here}{server}. \"Here\" or \"this channel\" means that one. Time now: {now}.",
       name = s.me_name,
       id = s.me,
     )
@@ -518,13 +517,19 @@ impl AiChat {
       "set_role" if a["add"].as_bool().unwrap_or(false) => format!("Giving a role to {}", who("user_id")),
       "set_role" => format!("Removing a role from {}", who("user_id")),
       "set_nickname" => format!("Renaming {}", who("user_id")),
+      "notes_list" => "Reading your notes".into(),
+      "notes_search" => format!("Looking for “{}” in your notes", arg("query")),
+      "notes_add" => format!("Writing down a {}", arg("kind")),
+      "notes_done" => format!("Marking {} done", arg("id")),
+      "notes_reopen" => format!("Opening {} again", arg("id")),
+      "notes_edit" => format!("Changing {}", arg("id")),
       "WebSearch" => format!("Searching the web for “{}”", arg("query")),
       "WebFetch" => format!("Reading {}", a["url"].as_str().unwrap_or("a web page")),
       _ => name.replace('_', " "),
     }
   }
 
-  /// V1's approval requests (`approve`) and withdrawals (`approveGone`).
+  /// The bot's approval requests (`approve`) and withdrawals (`approveGone`).
   fn on_ws(&mut self, d: Value, cx: &mut Context<Self>) {
     let id = match &d["id"] {
       Value::String(s) => s.clone(),

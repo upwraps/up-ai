@@ -634,6 +634,21 @@ impl TitleBar {
   }
 }
 
+/// Minimise, maximise and close, for windows that draw their own frame.
+pub fn window_btn(id: &'static str, name: &str, red: bool) -> gpui::Stateful<gpui::Div> {
+  div()
+    .id(id)
+    .w(px(44.))
+    .h(px(32.))
+    .flex()
+    .items_center()
+    .justify_center()
+    .cursor_pointer()
+    .hover(move |s| s.bg(if red { gpui::rgb(0xe81123).into() } else { t::hover() }))
+    .child(icon(name, 12.).text_color(t::muted()))
+    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
 fn tbtn(id: &'static str, name: &str, enabled: bool) -> gpui::Stateful<gpui::Div> {
   let b = div().id(id).w(px(28.)).h(px(24.)).rounded(px(4.)).flex().items_center().justify_center().child(icon(name, 18.).text_color(t::muted()));
   if enabled { b.cursor_pointer().hover(|s| s.bg(t::hover())) } else { b.opacity(0.35) }
@@ -650,9 +665,6 @@ impl Render for TitleBar {
     let (title, icon_url): (SharedString, Option<String>) = if dm { ("Direct Messages".into(), None) } else { s.guild(s.gid).map(|g| (g.name.clone(), g.icon.clone())).unwrap_or_default() };
     let face = icon_url.as_deref().and_then(|u| Images::shaped(cx, &http, u, 18., scale, Shape::Round(5), viewer));
     let (st1, st2, st3) = (self.store.clone(), self.store.clone(), self.store.clone());
-    let ctl = |id: &'static str, name: &str, red: bool| {
-      div().id(id).w(px(44.)).h(px(32.)).flex().items_center().justify_center().cursor_pointer().hover(move |s| s.bg(if red { gpui::rgb(0xe81123).into() } else { t::hover() })).child(icon(name, 12.).text_color(t::muted()))
-    };
     let stop = |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut gpui::App| cx.stop_propagation();
     div()
       .id("titlebar")
@@ -705,9 +717,9 @@ impl Render for TitleBar {
           .w(px(140.))
           .flex()
           .justify_end()
-          .child(ctl("tmin", "min", false).on_mouse_down(MouseButton::Left, stop).on_click(|_, window, _| window.minimize_window()))
-          .child(ctl("tmax", "max", false).on_mouse_down(MouseButton::Left, stop).on_click(|_, window, _| window.zoom_window()))
-          .child(ctl("tclose", "close", true).on_mouse_down(MouseButton::Left, stop).on_click(|_, window, _| window.remove_window())),
+          .child(window_btn("tmin", "min", false).on_click(|_, window, _| window.minimize_window()))
+          .child(window_btn("tmax", "max", false).on_click(|_, window, _| window.zoom_window()))
+          .child(window_btn("tclose", "close", true).on_click(|_, window, _| window.remove_window())),
       )
   }
 }

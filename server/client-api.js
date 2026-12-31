@@ -1,4 +1,4 @@
-// up's ai: a local API so a bot's owner can chat (and talk in VC) as the bot. Based on V1 Client (AGPL-3.0).
+// up's ai: a local API so a bot's owner can chat (and talk in VC) as the bot.
 // Lives inside the bot process (one bot login). HTTP + WebSocket, this PC (or LAN) only, long random key.
 // Voice: browser Opus frames in -> the bot plays them; the bot receives each speaker's Opus -> browser mixes.
 const http = require('node:http');
@@ -53,6 +53,7 @@ function idxInit() {
   db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS client_fts USING fts5(content, id UNINDEXED, guild UNINDEXED, channel UNINDEXED, author UNINDEXED, name UNINDEXED, ts UNINDEXED, tokenize='unicode61 remove_diacritics 2');
     CREATE TABLE IF NOT EXISTS client_idx (channel TEXT PRIMARY KEY, oldest TEXT, done INTEGER DEFAULT 0, n INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS client_ids (id TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS seen (id TEXT PRIMARY KEY, guild TEXT, channel TEXT, author TEXT, name TEXT, content TEXT, ts INTEGER);
     CREATE TABLE IF NOT EXISTS client_threads (id TEXT PRIMARY KEY, parent TEXT, guild TEXT, name TEXT);
     CREATE TABLE IF NOT EXISTS client_names (user TEXT, kind TEXT, value TEXT, at INTEGER, PRIMARY KEY (user, kind, value));`);
   IDX = { ins: db.prepare('INSERT INTO client_fts (content, id, guild, channel, author, name, ts) VALUES (?, ?, ?, ?, ?, ?, ?)'), seen: db.prepare('INSERT OR IGNORE INTO client_ids (id) VALUES (?)'),
@@ -1072,9 +1073,11 @@ function gifRun() {
   while (gifBusy < 3 && gifQueue.length) { // three at a time: a GIF-heavy channel shouldn't sit on stills
     const { src, out, w, done } = gifQueue.shift(); gifBusy++;
     const tmp = out + '.part';
-    const ff = spawn('nice', ['-n', '15', 'ffmpeg', '-v', 'error', '-y', '-t', '15', '-i', src, '-vf', `fps=15,scale='min(${w},iw)':-2:flags=lanczos`, '-an', '-loop', '0', '-c:v', 'libwebp_anim', '-quality', '70', '-compression_level', '0', '-f', 'webp', tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const [cmd, first] = process.platform === 'win32' ? ['ffmpeg', []] : ['nice', ['-n', '15', 'ffmpeg']]; // Windows has no `nice`
+    const ff = spawn(cmd, [...first, '-v', 'error', '-y', '-t', '15', '-i', src, '-vf', `fps=15,scale='min(${w},iw)':-2:flags=lanczos`, '-an', '-loop', '0', '-c:v', 'libwebp_anim', '-quality', '70', '-compression_level', '0', '-f', 'webp', tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
     let err = ''; ff.stderr.on('data', (d) => { err += d; });
-    const fin = (ok) => { gifBusy--; if (ok) fs.renameSync(tmp, out); else { try { fs.rmSync(tmp, { force: true }); } catch { /* */ } } done(ok ? null : (err.trim().slice(0, 200) || 'ffmpeg failed')); gifRun(); };
+    let over = false; // a program that can't start reports both 'error' and 'close'
+    const fin = (ok) => { if (over) return; over = true; gifBusy--; if (ok) fs.renameSync(tmp, out); else { try { fs.rmSync(tmp, { force: true }); } catch { /* */ } } done(ok ? null : (err.trim().slice(0, 200) || 'ffmpeg failed')); gifRun(); };
     const kill = setTimeout(() => ff.kill('SIGKILL'), 30000);
     ff.on('close', (c) => { clearTimeout(kill); fin(c === 0); });
     ff.on('error', () => { clearTimeout(kill); fin(false); });
@@ -1262,22 +1265,27 @@ async function manage(req, res, url, p, M) {
 }
 
 function start() {
-  const server = http.createServer(async (req, res) => {
+  // Anything on this PC (any web page, even) can send a request here before the key is checked, so a bad
+  // address must never throw out of the handler: that would take the whole bot down.
+  const onRequest = async (req, res) => {
     if (!lanOk(req)) { req.socket.destroy(); return; }
     if (req.method === 'OPTIONS') { res.writeHead(204, cors()); return res.end(); }
     if (req.method === 'GET' && req.url.startsWith('/gif?')) return serveGif(req, res, new URL(req.url, 'http://x'));
     if (req.method === 'GET' && req.url.startsWith('/att/')) return serveAtt(req, res, new URL(req.url, 'http://x'));
     if (req.method === 'GET' && !req.url.startsWith('/api/')) return serveStatic(req, res);
-    if (!keyOk((req.headers.authorization || '').replace(/^Bearer /, ''))) return reply(res, 401, { error: 'no' });
+    if (!keyOk((req.headers.authorization || '').replace(/^Bearer /, ''))) return reply(res, 401, { error: 'Wrong key.' });
     try { await route(req, res); } catch (e) {
       const msg = explain(e, req.url);
       if (!REASONS[e.code] && e.code !== 404) console.error('client api:', req.method, req.url.split('?')[0], e.code ?? '', e.message);
       reply(res, e.code === 404 ? 404 : 400, { error: msg, code: e.code ?? null, detail: e.message });
     }
+  };
+  const server = http.createServer((req, res) => {
+    onRequest(req, res).catch(() => { try { if (!res.headersSent) res.writeHead(400); res.end(); } catch { req.socket.destroy(); } });
   });
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   server.on('upgrade', (req, sock, head) => {
-    const k = new URL(req.url, 'http://x').searchParams.get('k');
+    let k = null; try { k = new URL(req.url, 'http://x').searchParams.get('k'); } catch { /* bad address */ }
     if (!lanOk(req) || !keyOk(k)) { sock.destroy(); return; }
     wss.handleUpgrade(req, sock, head, (ws) => wss.emit('connection', ws));
   });

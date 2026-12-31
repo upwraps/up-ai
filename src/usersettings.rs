@@ -48,7 +48,7 @@ fn set_pref_in(obj: &str, k: &str, v: bool) {
   crate::prefs::set_json(obj, o);
 }
 
-/// Notification types (pref object `notif_types`), defaults from V1 Client.
+/// Notification types (pref object `notif_types`).
 const NOTIF_TYPES: [(&str, &str, bool); 6] = [
   ("dm", "Direct Messages", true),
   ("mention", "@mentions of V1", true),
@@ -175,7 +175,7 @@ fn key_code(key: &str) -> Option<String> {
   Some(c.into())
 }
 
-/// ALSA's raw plugin names are noise in a device picker (same filter as V1 Client).
+/// ALSA's raw plugin names are noise in a device picker.
 fn plain_device(n: &str) -> bool {
   const SKIP: [&str; 19] =
     ["hw", "plughw", "dsnoop", "dmix", "sysdefault", "front", "surround", "iec958", "hdmi", "usbstream", "null", "lavrate", "samplerate", "speexrate", "upmix", "vdownmix", "jack", "oss", "speex"];

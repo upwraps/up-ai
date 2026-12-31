@@ -1,0 +1,17 @@
+{
+  "name": "up-ai-server",
+  "private": true,
+  "description": "The bot side of up's ai: a ready-to-run bot, and a demo with made-up data.",
+  "license": "AGPL-3.0-or-later",
+  "main": "client-api.js",
+  "scripts": {
+    "start": "node bot.js",
+    "demo": "node demo.js",
+    "test": "node --test \"../test/*.test.js\""
+  },
+  "engines": { "node": ">=22" },
+  "dependencies": {
+    "discord.js": "^14.14.0",
+    "ws": "^8.18.0"
+  }
+}

@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // up's ai MCP server (stdio, newline-delimited JSON-RPC): lets Claude act through the bot helper's API,
 // and keep the up notes (todos, bugs, fixes, ideas, notes) shared with the Discord note-taker.
-// Based on the bot Client's v1-mcp.mjs (AGPL-3.0).
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -81,10 +80,12 @@ if (MOD) TOOLS.push(
 const KINDS = { todo: ['todo.md', 'T', true], bug: ['bugs.md', 'B', true], fix: ['fixes.md', 'F', false], idea: ['ideas.md', 'I', false], note: ['notes.md', 'N', false] };
 const noteFile = (k) => path.join(NOTES, KINDS[k][0]);
 const readLines = (k) => { try { return fs.readFileSync(noteFile(k), 'utf8').split(/\r?\n/); } catch { return [`# ${KINDS[k][0].replace('.md', '')}`, '']; } };
+const oneLine = (t) => String(t).replace(/\s+/g, ' ').trim().slice(0, 300);
 const today = () => new Date().toISOString().slice(0, 10);
 function nextId(k) {
   const [, letter] = KINDS[k]; let n = 0;
-  for (const l of readLines(k)) { const m = l.match(new RegExp(`\\b${letter}(\\d+)\\b`)); if (m) n = Math.max(n, Number(m[1])); }
+  const own = new RegExp(`^- (?:\\[[ x]\\] )?${letter}(\\d+)\\b`); // the line's own id, not one mentioned in its text
+  for (const l of readLines(k)) { const m = l.match(own); if (m) n = Math.max(n, Number(m[1])); }
   return `${letter}${n + 1}`;
 }
 function writeStatus() {
@@ -101,7 +102,7 @@ TOOLS.push(
     }],
   ['notes_add', 'File a new todo, bug, fix, idea or note for the owner. Bugs automatically get a post in the #bugs forum.', S({ kind: { type: 'string', enum: ['todo', 'bug', 'fix', 'idea', 'note'] }, text: str('short description, one line'), closes: str('for a fix: the bug id it fixes, e.g. B3') }, ['kind', 'text']),
     async (a) => {
-      const k = a.kind, id = nextId(k), text = String(a.text).replace(/\s+/g, ' ').trim().slice(0, 300);
+      const k = a.kind, id = nextId(k), text = oneLine(a.text);
       const line = KINDS[k][2] ? `- [ ] ${id} · ${today()} · ${text}` : `- ${id} · ${today()} · ${a.closes ? `fixes ${a.closes} · ` : ''}${text}`;
       fs.mkdirSync(NOTES, { recursive: true });
       const lines = readLines(k); while (lines.length && lines[lines.length - 1] === '') lines.pop();
@@ -112,7 +113,30 @@ TOOLS.push(
     }],
   ['notes_done', 'Mark a todo or bug done by its id (e.g. T4 or B3). A done bug gets the ✅ Fixed tag in #bugs.', S({ id: str('T4, B3, …') }, ['id']),
     async (a) => { const r = markDone(String(a.id).toUpperCase()); writeStatus(); return r; }],
+  ['notes_reopen', 'Open a done todo or bug again by its id (e.g. the owner says it is not fixed after all).', S({ id: str('T4, B3, …') }, ['id']),
+    async (a) => { const r = change(a.id, (l) => (l.startsWith('- [x]') ? l.replace('- [x]', '- [ ]') : null), 'opened again', 'is already open'); writeStatus(); return r; }],
+  ['notes_edit', 'Change the text of a note, keeping its id, date and done mark.', S({ id: str('T4, B3, I2, …'), text: str('the new text, one line') }, ['id', 'text']),
+    async (a) => {
+      const text = oneLine(a.text); if (!text) throw new Error('the new text is empty');
+      return change(a.id, (l) => { const m = l.match(/^(- (?:\[[ x]\] )?[A-Z]\d+ · \d{4}-\d\d-\d\d · (?:fixes B\d+ · )?)/); return m ? m[1] + text : null; }, 'changed', "can't be changed");
+    }],
+  ['notes_search', 'Find notes of every kind that contain some words.', S({ query: str('words to look for') }, ['query']),
+    async (a) => {
+      const words = String(a.query).toLowerCase().split(/\s+/).filter(Boolean);
+      const hits = Object.keys(KINDS).flatMap((k) => readLines(k).filter((l) => l.startsWith('- ') && words.every((w) => l.toLowerCase().includes(w))));
+      return hits.length ? hits.slice(0, 50) : 'nothing found';
+    }],
 );
+/** Rewrite one note's line, found by its id. `f` returns the new line, or null to leave it. */
+function change(rawId, f, did, not) {
+  const id = String(rawId).trim().toUpperCase(); const k = Object.keys(KINDS).find((x) => KINDS[x][1] === id[0]);
+  if (!k || !/^[A-Z]\d+$/.test(id)) return `${id} isn't a note id`;
+  const lines = readLines(k); const i = lines.findIndex((l) => new RegExp(`^- (\\[[ x]\\] )?${id} `).test(l));
+  if (i < 0) return `no ${id}`;
+  const next = f(lines[i]); if (next === null) return `${id} ${not}`;
+  lines[i] = next; fs.writeFileSync(noteFile(k), lines.join('\n'));
+  return `${id} ${did}`;
+}
 function markDone(id) {
   const k = id.startsWith('T') ? 'todo' : id.startsWith('B') ? 'bug' : null;
   if (!k) return `${id} isn't a todo or bug`;
@@ -130,7 +154,8 @@ process.stdin.on('data', (d) => {
   let i;
   while ((i = buf.indexOf('\n')) >= 0) {
     const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
-    if (line) handle(JSON.parse(line)).catch(() => {});
+    let msg; try { msg = JSON.parse(line); } catch { continue; } // blank or broken line: skip it, don't stop
+    if (msg && typeof msg === 'object') handle(msg).catch(() => {});
   }
 });
 async function handle(m) {

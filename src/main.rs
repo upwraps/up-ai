@@ -1,5 +1,4 @@
 //! up's ai: use Discord as your bot (a bot account), drawn by GPUI (gpui-fast) instead of a browser engine.
-//! Based on V1 Client by PointOfPressure (AGPL-3.0).
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -12,6 +11,7 @@ mod bench;
 mod call;
 mod chat;
 mod settings;
+mod setup;
 mod images;
 mod lottie;
 mod md;
@@ -32,7 +32,7 @@ mod wire;
 
 use std::borrow::Cow;
 
-use gpui::{App, AppContext as _, Application, AssetSource, Bounds, Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, WindowBounds, WindowDecorations, WindowOptions, div, px, size};
+use gpui::{App, AppContext as _, Application, AssetSource, Bounds, SharedString, WindowBounds, WindowDecorations, WindowOptions, px, size};
 
 /// The app's SVG icons, compiled into the binary.
 #[derive(rust_embed::RustEmbed)]
@@ -102,29 +102,6 @@ fn own_icon(discord: &str) -> &'static str {
   }
 }
 
-/// Shown until the bot helper answers; then swapped for the real window content.
-struct Boot {
-  root: Option<gpui::Entity<ui::Root>>,
-  error: Option<SharedString>,
-}
-
-impl Render for Boot {
-  fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-    match &self.root {
-      Some(r) => div().size_full().child(r.clone()),
-      None => div()
-        .size_full()
-        .bg(theme::bg())
-        .text_color(theme::text())
-        .font_family(crate::theme::FONT)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(self.error.clone().unwrap_or_else(|| "Connecting to your bot…".into())),
-    }
-  }
-}
-
 fn main() {
   if let Some(v) = prefs::get_json("scroll_speed").and_then(|v| v.as_f64()) {
     chat::set_scroll_speed(v as f32);
@@ -135,13 +112,8 @@ fn main() {
     unsafe { std::env::set_var("PIPEWIRE_LATENCY", "1024/48000") };
   }
   env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
-  // start loading before the window exists: the network and the GPU start-up overlap.
-  // A missing config isn't fatal: the window opens and says how to fix it.
-  let api = api::Api::from_config();
-  let boot = api.as_ref().ok().map(|a| api::rt().spawn(store::Store::load(a.clone())));
-  let setup_error: Option<SharedString> = api.as_ref().err().map(|e| {
-    format!("{e}\n\nPut the bot helper's address and key in {}\\api and \\key, then reopen up's ai.", paths::config().display()).into()
-  });
+  // No key yet isn't fatal: the window opens and asks for it.
+  let api = api::Api::from_config().ok();
 
   Application::with_platform(gpui_platform::current_platform(false)).with_assets(Assets).run(move |cx: &mut App| {
     gpui_component::init(cx);
@@ -171,36 +143,8 @@ fn main() {
       ..Default::default()
     };
     cx.open_window(opts, move |window, cx| {
-      let bootv = cx.new(|_| Boot { root: None, error: setup_error.clone() });
-      let weak = bootv.downgrade();
-      let (Ok(api), Some(boot)) = (api, boot) else {
-        return cx.new(|cx| gpui_component::Root::new(bootv, window, cx));
-      };
-      window
-        .spawn(cx, async move |cx| {
-          let got = boot.await.map_err(anyhow::Error::from).and_then(|r| r);
-          cx.update(|window, cx| match got {
-            Ok((state, dms)) => {
-              let store = cx.new(|cx| store::Store::new(api, state, dms, cx));
-              let root = cx.new(|cx| ui::Root::new(store, window, cx));
-              weak.update(cx, |b, cx| {
-                b.root = Some(root);
-                cx.notify();
-              })
-              .ok();
-            }
-            Err(e) => {
-              weak.update(cx, |b, cx| {
-                b.error = Some(format!("Can't reach your bot: {e}").into());
-                cx.notify();
-              })
-              .ok();
-            }
-          })
-          .ok();
-        })
-        .detach();
-      cx.new(|cx| gpui_component::Root::new(bootv, window, cx))
+      let boot = cx.new(|cx| setup::Boot::new(api, window, cx));
+      cx.new(|cx| gpui_component::Root::new(boot, window, cx))
     })
     .unwrap();
     cx.activate(true);

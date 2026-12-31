@@ -22,6 +22,9 @@ pub struct Api {
   http: reqwest::Client,
 }
 
+/// What the bot says to the wrong key.
+pub const WRONG_KEY: &str = "That key isn't the one this bot uses.";
+
 fn cfg(name: &str) -> Option<String> {
   crate::paths::config_value(name)
 }
@@ -31,8 +34,33 @@ impl Api {
   pub fn from_config() -> Result<Self> {
     let base = std::env::var("UP_API").ok().or_else(|| cfg("api")).unwrap_or_else(|| "http://127.0.0.1:7380".into());
     let key = std::env::var("UP_KEY").ok().or_else(|| cfg("key")).context("No key for your bot helper yet.")?;
+    Self::new(&base, key)
+  }
+
+  /// `base` can be typed loosely: "192.168.1.5:7380" works too.
+  pub fn new(base: &str, key: String) -> Result<Self> {
+    let base = tidy_address(base)?;
     let http = reqwest::Client::builder().pool_idle_timeout(Duration::from_secs(90)).tcp_nodelay(true).timeout(Duration::from_secs(30)).build()?;
-    Ok(Api { base: base.trim_end_matches('/').to_string(), key, http })
+    Ok(Api { base, key, http })
+  }
+
+  /// Remember the address and key for next time.
+  pub fn save(&self) {
+    let dir = crate::paths::config();
+    let write = || -> std::io::Result<()> {
+      std::fs::create_dir_all(&dir)?;
+      std::fs::write(dir.join("api"), format!("{}\n", self.base))?;
+      std::fs::write(dir.join("key"), format!("{}\n", self.key))?;
+      #[cfg(unix)]
+      {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir.join("key"), std::fs::Permissions::from_mode(0o600))?;
+      }
+      Ok(())
+    };
+    if let Err(e) = write() {
+      log::warn!("couldn't save the address and key: {e}");
+    }
   }
 
   pub fn key(&self) -> String {
@@ -51,6 +79,9 @@ impl Api {
     let res = req.send().await?;
     let status = res.status();
     let bytes = res.bytes().await?;
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+      return Err(anyhow!(WRONG_KEY));
+    }
     if !status.is_success() {
       let msg = serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| v.get("error").and_then(|e| e.as_str()).map(String::from)).unwrap_or_else(|| status.to_string());
       return Err(anyhow!(msg));
@@ -108,6 +139,32 @@ impl Api {
         delay = (delay * 2).min(8000);
       }
     });
+  }
+}
+
+/// "192.168.1.5:7380/" → "http://192.168.1.5:7380"
+fn tidy_address(typed: &str) -> Result<String> {
+  let s = typed.trim();
+  let s = if s.contains("://") { s.to_string() } else { format!("http://{s}") };
+  let s = s.trim_end_matches('/').to_string();
+  match reqwest::Url::parse(&s) {
+    Ok(u) if matches!(u.scheme(), "http" | "https") && u.host_str().is_some_and(|h| !h.is_empty()) && !s.contains(char::is_whitespace) => Ok(s),
+    _ => Err(anyhow!("That address doesn't look right. It should be like http://127.0.0.1:7380")),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::tidy_address;
+
+  #[test]
+  fn addresses_are_tidied() {
+    for (typed, want) in [(" 192.168.1.5:7380/ ", "http://192.168.1.5:7380"), ("http://127.0.0.1:7380", "http://127.0.0.1:7380"), ("https://bot.example/x/", "https://bot.example/x"), ("localhost:7380", "http://localhost:7380")] {
+      assert_eq!(tidy_address(typed).unwrap(), want);
+    }
+    for bad in ["", "   ", "ftp://x", "http://", "not an address"] {
+      assert!(tidy_address(bad).is_err(), "{bad:?} should be refused");
+    }
   }
 }
 

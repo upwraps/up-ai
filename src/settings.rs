@@ -42,7 +42,7 @@ fn red_hover() -> Hsla {
   rgb(0xa12829).into()
 }
 pub(crate) fn brand_hover() -> Hsla {
-  rgb(0x4752c4).into()
+  rgb(0xcf3f84).into()
 }
 const DEFAULT_ROLE: &str = "#99aab5";
 const DEFAULT_AVATAR: &str = "https://cdn.discordapp.com/embed/avatars/0.png";
