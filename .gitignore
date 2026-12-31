@@ -7,3 +7,10 @@ web/sounds/
 target/
 target-prof/
 .claude/
+node_modules/
+server/.env
+server/.secrets/
+server/history.db*
+server/client-*.json
+server/gifcache/
+server/attcache/
