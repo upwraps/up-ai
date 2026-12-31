@@ -2,7 +2,6 @@
 //! up notes through up's ai's MCP server (app/up-mcp.mjs, built in), plus web search and fetch, and nothing else. A floating window over the
 //! app: drag it by its header, resize it from any edge; place, size, chat session, model and the
 //! moderation switch are remembered.
-//! Based on V1 Client's Claude panel (web/app.js toggleClaude / clSend, app/src/main.rs claude_ask).
 
 use std::{
   collections::HashMap,
@@ -530,7 +529,7 @@ impl AiChat {
     }
   }
 
-  /// V1's approval requests (`approve`) and withdrawals (`approveGone`).
+  /// The bot's approval requests (`approve`) and withdrawals (`approveGone`).
   fn on_ws(&mut self, d: Value, cx: &mut Context<Self>) {
     let id = match &d["id"] {
       Value::String(s) => s.clone(),

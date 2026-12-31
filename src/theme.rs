@@ -1,4 +1,4 @@
-//! up's ai theme: dark surfaces (from V1 Client's Onyx theme) with up's pink accent.
+//! up's ai theme: dark surfaces with up's pink accent.
 
 /// Interface font: Segoe UI on Windows, the system sans elsewhere.
 pub const FONT: &str = if cfg!(windows) { "Segoe UI" } else { "Noto Sans" };

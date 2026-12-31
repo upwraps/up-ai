@@ -144,7 +144,7 @@ impl Picker {
     cx.notify();
   }
 
-  /// Trending categories when the box is empty, else results (debounced 300 ms like V1 Client).
+  /// Trending categories when the box is empty, else results (debounced 300 ms).
   fn gif_search(&mut self, cx: &mut Context<Self>) {
     let q = self.search.read(cx).value().trim().to_string();
     self.gif_seq += 1;

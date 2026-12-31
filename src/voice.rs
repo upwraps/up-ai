@@ -1,4 +1,4 @@
-// Native voice for DiscordGPUIBotClient (ported from V1 Client's voice.rs, Tauri parts removed).
+// Native voice for up's ai.
 // Mic (cpal, 48 kHz mono) -> 20 ms frames -> gate / push-to-talk -> Opus -> WebSocket [2, opus..] -> V1 on the Pi.
 // WebSocket [1, uid(8 BE), opus..] -> per-user Opus decoder -> per-user jitter buffer -> mixed in the cpal output callback.
 use std::collections::{HashMap, VecDeque};

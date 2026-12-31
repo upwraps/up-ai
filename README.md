@@ -2,7 +2,7 @@
 
 A desktop app that lets a bot's owner use Discord **as the bot**, with an AI note-taker built in. Runs on **Windows** (and Linux), drawn on the GPU with GPUI: no browser engine. It uses the bot's normal token through the bot's own process, so there's no self-botting and no user token anywhere.
 
-Based on [V1 Client](https://github.com/PointOfPressure/v1-client) by PointOfPressure (AGPL-3.0). See [What's changed](#whats-changed-from-v1-client).
+Made by [upwraps](https://github.com/upwraps).
 
 ## What's in it
 
@@ -53,11 +53,11 @@ Then open up's ai and connect to `http://127.0.0.1:7399` with the key `demo`. Th
 
 `npm test --prefix server` runs the bot-side and note tests; `cargo test` runs the app's. Every push builds both on GitHub, and a `v*` tag publishes a Windows zip to Releases.
 
-## What's changed from V1 Client
+## What's new
 
 - **Windows:** builds and runs on Windows; files live under `%APPDATA%\up-ai`; no console window; the .exe has its own icon.
 - **Voice is optional** (`--features voice`), so the default build needs no CMake/Opus and the bot side doesn't need `@discordjs/voice`.
-- **The API listens on 127.0.0.1** by default (V1 Client opened it to the LAN) and accepts this PC.
+- **The API listens on 127.0.0.1** by default and accepts this PC.
 - **up's ai panel:** Haiku by default, note tools (todos, bugs, fixes, ideas, notes) shared with the Discord note-taker, MCP server compiled in.
 - **Own look:** pink accent, system fonts (Segoe UI on Windows). It no longer loads Discord's own font or icons from disk.
 - **Easier setup:** the app asks for the address and key itself and waits for a sleeping bot; a ready-to-run bot and a demo come with it.
@@ -65,4 +65,4 @@ Then open up's ai and connect to `http://127.0.0.1:7399` with the key `demo`. Th
 
 ## Licence
 
-AGPL-3.0-or-later, like V1 Client (see LICENSE). If you share this app or run it for others, you must share its source too. `vendor/gpui-fast-wgpu` is a patched copy under its own licence (see its LICENSE).
+AGPL-3.0-or-later (see LICENSE). © upwraps. Parts of this program started from code by PointOfPressure, kept here under the same licence as it requires. If you share this app or run it for others, you must share its source too. `vendor/gpui-fast-wgpu` is a patched copy under its own licence (see its LICENSE).

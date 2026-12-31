@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // up's ai MCP server (stdio, newline-delimited JSON-RPC): lets Claude act through the bot helper's API,
 // and keep the up notes (todos, bugs, fixes, ideas, notes) shared with the Discord note-taker.
-// Based on the bot Client's v1-mcp.mjs (AGPL-3.0).
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';

@@ -1,5 +1,4 @@
 //! up's ai: use Discord as your bot (a bot account), drawn by GPUI (gpui-fast) instead of a browser engine.
-//! Based on V1 Client by PointOfPressure (AGPL-3.0).
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 

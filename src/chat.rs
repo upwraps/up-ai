@@ -998,7 +998,7 @@ impl Chat {
     }
   }
 
-  /// Message menu / hover bar "Translate": Google's free endpoint, to English (what V1 Client does).
+  /// Message menu / hover bar "Translate": Google's free endpoint, to English.
   pub fn translate(&mut self, id: u64, cx: &mut Context<Self>) {
     let Some(text) = self.msgs.iter().find(|m| m.id == id).map(|m| m.raw.clone()).filter(|t| !t.is_empty()) else { return };
     let http = self.http.clone();

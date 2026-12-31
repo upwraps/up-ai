@@ -1,4 +1,4 @@
-// up's ai: a local API so a bot's owner can chat (and talk in VC) as the bot. Based on V1 Client (AGPL-3.0).
+// up's ai: a local API so a bot's owner can chat (and talk in VC) as the bot.
 // Lives inside the bot process (one bot login). HTTP + WebSocket, this PC (or LAN) only, long random key.
 // Voice: browser Opus frames in -> the bot plays them; the bot receives each speaker's Opus -> browser mixes.
 const http = require('node:http');

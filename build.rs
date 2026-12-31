@@ -7,7 +7,7 @@ fn main() {
     res.set_icon("assets/brand/up-ai.ico");
     res.set("ProductName", "up's ai");
     res.set("FileDescription", "up's ai");
-    res.set("LegalCopyright", "AGPL-3.0. Based on V1 Client by PointOfPressure.");
+    res.set("LegalCopyright", "© upwraps. AGPL-3.0-or-later.");
     if let Err(e) = res.compile() {
       println!("cargo:warning=couldn't set the app icon: {e}");
     }
